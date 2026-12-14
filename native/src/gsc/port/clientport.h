@@ -3,6 +3,8 @@
 
 #include "sources.h"
 
+#include "core/source_game.h"
+
 #include <filesystem>
 #include <map>
 #include <set>
@@ -27,7 +29,8 @@ namespace w2b::gsc::port::clientport
     // the port report (an empty object when the map has no client main)
     util::Json PortMapClient(Sources& sources, const std::string& mapName, const std::filesystem::path& outRoot,
                            const std::map<std::string, std::string>& staged = {}, const std::set<std::string>& builtins = {},
-                           const std::map<std::string, std::set<std::string>>& declared = {});
+                           const std::map<std::string, std::set<std::string>>& declared = {},
+                           source_game::LightColor lightColor = source_game::LightColor::Gamma);
     std::string FinishMapClient(const std::filesystem::path& projectRoot, util::Json& report, const std::map<std::string, std::string>& effects,
                                 const std::map<std::string, std::string>& weapons, const std::set<std::string>& soundNames);
 } // namespace w2b::gsc::port::clientport

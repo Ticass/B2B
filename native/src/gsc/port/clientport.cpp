@@ -30,8 +30,11 @@ namespace w2b::gsc::port::clientport
         };
         const std::map<std::pair<std::string, std::string>, std::string> CLIENT_MODULE_FUNCTIONS{{{"clientscripts\\_audio", "playloopat"}, "waw_playloopat"}};
         const std::map<std::string, std::string> CLIENT_METHODS{
-            {"setlightintensity", "waw_setlightintensity"}, {"getlightintensity", "waw_getlightintensity"}, {"haseyes", "waw_haseyes"}, {"delete", "waw_client_delete"},
-            {"getorigin", "waw_client_getorigin"}, {"getlinkedent", "waw_client_getlinkedent"}};
+            {"haseyes", "waw_haseyes"}, {"delete", "waw_client_delete"}, {"getorigin", "waw_client_getorigin"},
+            {"getlinkedent", "waw_client_getlinkedent"}};
+        // a gamma source's light intensity is the square root of T6's (source_game::LightColor)
+        const std::map<std::string, std::string> GAMMA_LIGHT_METHODS{{"setlightintensity", "waw_setlightintensity"},
+                                                                     {"getlightintensity", "waw_getlightintensity"}};
         const std::map<std::string, std::string> CLIENT_BUILTINS{{"playsound", "waw_client_playsound"},
                                                                  {"setvolfog", "waw_client_setvolfog"},
                                                                  {"syncsystemstates", "waw_syncsystemstates"},
@@ -233,7 +236,8 @@ namespace w2b::gsc::port::clientport
     }
 
     util::Json PortMapClient(Sources& sources, const std::string& mapName, const fs::path& outRoot, const std::map<std::string, std::string>& staged,
-                           const std::set<std::string>& builtins, const std::map<std::string, std::set<std::string>>& declared)
+                           const std::set<std::string>& builtins, const std::map<std::string, std::set<std::string>>& declared,
+                           const source_game::LightColor lightColor)
     {
         const auto mainPath = CLIENT_PREFIX + Lower(mapName);
         if (!sources.Get(mainPath, ".csc"))
@@ -396,6 +400,9 @@ namespace w2b::gsc::port::clientport
                 const auto low = Lower(ref.name);
                 if (const auto m = CLIENT_METHODS.find(low); ref.method && m != CLIENT_METHODS.end())
                     t.text = std::string(ENVIRONMENT) + "::" + m->second;
+                else if (const auto g = GAMMA_LIGHT_METHODS.find(low);
+                         ref.method && lightColor == source_game::LightColor::Gamma && g != GAMMA_LIGHT_METHODS.end())
+                    t.text = std::string(ENVIRONMENT) + "::" + g->second;
                 else if (const auto b = CLIENT_BUILTINS.find(low); !ref.method && b != CLIENT_BUILTINS.end() && !script->Find(low))
                     t.text = std::string(ENVIRONMENT) + "::" + b->second;
                 else

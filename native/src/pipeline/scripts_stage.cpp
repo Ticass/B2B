@@ -372,7 +372,8 @@ namespace w2b::pipeline
         for (const auto& [k, _] : api.methods)
             builtins.insert(k);
         const auto client = port::clientport::PortMapClient(sources, mapName, projectRoot, port::clientport::StagedClientModules(mapName, files::Utf8(projectRoot.filename())),
-                                                            builtins, {{"clientscripts\\" + Lower(mapName) + "_amb", std::set<std::string>(AMBIENT_AND_MUSIC_CALLS.begin(), AMBIENT_AND_MUSIC_CALLS.end())}});
+                                                            builtins, {{"clientscripts\\" + Lower(mapName) + "_amb", std::set<std::string>(AMBIENT_AND_MUSIC_CALLS.begin(), AMBIENT_AND_MUSIC_CALLS.end())}},
+                                                            stock ? stock->game.lightColor : source_game::LightColor::Gamma);
         port::PortMapOptions options;
         options.animtrees = animtrees;
         options.coreAnimtrees = coreTrees;

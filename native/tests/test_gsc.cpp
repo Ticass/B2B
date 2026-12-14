@@ -241,6 +241,30 @@ TEST_CASE("calls into the source client callbacks reach BO2's zombies callbacks"
     fs::remove_all(root);
 }
 
+TEST_CASE("a light intensity is squared only for a source whose light colour is gamma", "[gsc]")
+{
+    namespace fs = std::filesystem;
+    using w2b::source_game::LightColor;
+    const auto root = fs::temp_directory_path() / "w2b_client_light_units_test";
+    const auto port = [&](const LightColor color)
+    {
+        fs::remove_all(root);
+        w2b::files::WriteText(root / "clientscripts" / "zm_test.csc",
+                              "main()\n{\n\ton = self.lights[0] GetLightIntensity();\n\tself.lights[0] SetLightIntensity( on * 0.5 );\n}\n");
+        port::Sources sources({root}, {}, std::nullopt, {});
+        w2b::gsc::port::clientport::PortMapClient(sources, "zm_test", root / "out", {}, {}, {}, color);
+        return w2b::files::ReadText(root / "out" / "clientscripts" / "mp" / "waw" / "zm_test.csc");
+    };
+    const auto gamma = port(LightColor::Gamma);
+    CHECK(gamma.find("_waw2bo2_environment::waw_getlightintensity()") != std::string::npos);
+    CHECK(gamma.find("_waw2bo2_environment::waw_setlightintensity( on * 0.5 )") != std::string::npos);
+    const auto linear = port(LightColor::Linear);
+    CHECK(linear.find("waw_getlightintensity") == std::string::npos);
+    CHECK(linear.find("waw_setlightintensity") == std::string::npos);
+    CHECK(linear.find("self.lights[0] SetLightIntensity( on * 0.5 )") != std::string::npos);
+    fs::remove_all(root);
+}
+
 TEST_CASE("a % before a name is an animation reference unless it follows an operand", "[gsc]")
 {
     const auto tokens = Tokenize("f() { if ( a == %bar_bend || a == %tear ) b = c % d; return %idle; e = g() % h; }");

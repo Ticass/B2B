@@ -16,7 +16,7 @@ namespace w2b::source_game
             "fonts/objectiveFont", // weaponinfo in WaW's raw/ui/hud.menu: UI_FONT_OBJECTIVE
             "", // the Mod Tools' AssetViewer decodes WaW's wavelet IWIs
             "vendor/OpenAssetTools/src/ObjCommon/Game/T4/Weapon/WeaponFields.h",
-            VisionFilm::WorldAtWar, ProbeMips::MipZeroOnly};
+            VisionFilm::WorldAtWar, ProbeMips::MipZeroOnly, LightColor::Gamma};
         return game;
     }
 
@@ -32,7 +32,8 @@ namespace w2b::source_game
             // T5 keys T4 lacks, such as ammoCountClipRelative (BG_GetMaxAmmo multiplies maxAmmo by the clip size)
             "vendor/OpenAssetTools/src/ObjCommon/Game/T5/Weapon/WeaponFields.h",
             VisionFilm::BlackOps, // bloom_apply_ldr and postfx_color (sub_730700)
-            ProbeMips::FullChain};
+            ProbeMips::FullChain,
+            LightColor::Linear};
         return game;
     }
 

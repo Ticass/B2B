@@ -23,6 +23,15 @@ namespace w2b::source_game
         FullChain,   // BO1: each face uploads smallest mip first, mip 0 last (sub_736370, MIPCUBEMAP in sub_6B6C70)
     };
 
+    // the units of a primary light's colour, which a light entity's script intensity scales: makelight sets the
+    // intensity to the colour's largest component and SetLightIntensity stores the script value as given, in BO1
+    // (sub_787F50, sub_7883C0) as in T6 (sub_7C26A0, sub_7C2B50)
+    enum class LightColor
+    {
+        Gamma,  // WaW: the colour is gamma, staged squared (world/primary_lights), so a script intensity is squared
+        Linear, // BO1: the colour is linear (diffuseColor equals it), staged as it is, so a script intensity carries over
+    };
+
     struct SourceGame
     {
         std::string_view engine; // OAT's game tag: the unlinker detects it from the zone header
@@ -38,6 +47,7 @@ namespace w2b::source_game
         std::string_view weaponFields; // OAT's weapon field table of the game, relative to the checkout: the types of its weapon file keys
         VisionFilm visionFilm;
         ProbeMips probeMips;
+        LightColor lightColor;
     };
 
     const SourceGame& WorldAtWar();

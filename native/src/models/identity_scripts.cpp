@@ -8,13 +8,46 @@ namespace w2b::models
 {
     namespace
     {
+        constexpr int LAST_ARGUMENT = -1;
+
+        // the tag argument of the calls that take one. playfxontag's and playviewmodelfx's tag is their last
+        // argument on both sides: a client script passes its localClientNum first (playfxontag( localClientNum,
+        // fx, entity, tag ), Kino's zombie_theater_fx.csc). BO2's _zm_net::network_safe_play_fx_on_tag( id, max, fx,
+        // entity, tag ), which the generated dog and quad scripts call, also takes it last
         constexpr std::pair<std::string_view, int> tagArguments[] = {
             {"gettagorigin", 0}, {"gettagangles", 0}, {"hidepart", 0}, {"showpart", 0},
             {"attach", 1}, {"detach", 1}, {"linkto", 1}, {"linktoblendtotag", 1},
-            {"playfxontag", 2}, {"waw_gettagorigin", 0}, {"waw_gettagangles", 0},
-            {"waw_attach", 1}, {"waw_detach", 1}, {"waw_linkto", 1}, {"waw_playfxontag", 2},
-            {"playviewmodelfx", 2}
+            {"playfxontag", LAST_ARGUMENT}, {"waw_gettagorigin", 0}, {"waw_gettagangles", 0},
+            {"waw_attach", 1}, {"waw_detach", 1}, {"waw_linkto", 1}, {"waw_playfxontag", LAST_ARGUMENT},
+            {"playviewmodelfx", LAST_ARGUMENT}, {"network_safe_play_fx_on_tag", LAST_ARGUMENT}
         };
+
+        // the token ranges [first, end) of a call's top-level arguments; open is the index of its "("
+        std::vector<std::pair<std::size_t, std::size_t>> ArgumentRanges(const std::vector<gsc::Token>& tokens, const std::size_t open)
+        {
+            std::vector<std::pair<std::size_t, std::size_t>> ranges;
+            if (open >= tokens.size() || tokens[open].text != "(")
+                return ranges;
+            std::size_t start = open + 1;
+            int depth = 0;
+            for (std::size_t i = open + 1; i < tokens.size(); ++i)
+            {
+                const auto& value = tokens[i].text;
+                if ((value == ")" || value == ",") && depth == 0)
+                {
+                    if (i > start)
+                        ranges.emplace_back(start, i);
+                    if (value == ")")
+                        break;
+                    start = i + 1;
+                }
+                else if (value == "(" || value == "[" || value == "{")
+                    ++depth;
+                else if (value == ")" || value == "]" || value == "}")
+                    --depth;
+            }
+            return ranges;
+        }
 
         void MarkTagArguments(const std::vector<gsc::Token>& tokens, std::vector<bool>& tags)
         {
@@ -26,22 +59,13 @@ namespace w2b::models
                 const auto call = std::ranges::find(tagArguments, name, &std::pair<std::string_view, int>::first);
                 if (call == std::end(tagArguments))
                     continue;
-                int argument = 0, depth = 0;
-                for (std::size_t i = ref.index + 2; i < tokens.size(); ++i)
-                {
-                    const auto& value = tokens[i].text;
-                    if ((value == ")" || value == ",") && depth == 0)
-                    {
-                        if (value == ")" || ++argument > call->second)
-                            break;
-                    }
-                    else if (value == "(" || value == "[" || value == "{")
-                        ++depth;
-                    else if (value == ")" || value == "]" || value == "}")
-                        --depth;
-                    if (argument == call->second)
-                        tags[i] = true;
-                }
+                const auto ranges = ArgumentRanges(tokens, ref.index + 1);
+                const auto argument = call->second == LAST_ARGUMENT ? static_cast<int>(ranges.size()) - 1 : call->second;
+                if (argument < 0 || argument >= static_cast<int>(ranges.size()))
+                    continue;
+                const auto [first, end] = ranges[static_cast<std::size_t>(argument)];
+                for (std::size_t i = first; i < end; ++i)
+                    tags[i] = true;
             }
         }
 

@@ -334,6 +334,22 @@ TEST_CASE("a weapon named like a model keeps its name outside model calls", "[pi
     CHECK(out.find("x = \"waw_world_model/crate\"") != std::string::npos);
 }
 
+TEST_CASE("a tag passed last to playfxontag stays a tag in server and client scripts", "[pipeline]")
+{
+    const w2b::models::ModelNames renamed{{"tag_origin", "waw_world_model/tag_origin"}};
+    const std::string source = "f( clientNum )\n{\n\tself setmodel( \"tag_origin\" );\n"
+                               "\tplayfxontag( clientNum, level._effect[ \"beam\" ], self, \"tag_origin\" );\n"
+                               "\tplayfxontag( level._effect[ \"beam\" ], self, \"tag_origin\" );\n"
+                               "\tplayviewmodelfx( clientNum, level._effect[ \"beam\" ], \"tag_origin\" );\n"
+                               "\tmaps\\mp\\zombies\\_zm_net::network_safe_play_fx_on_tag( \"fx\", 2, fx, self, \"tag_origin\" );\n}\n";
+    const auto out = w2b::models::RewriteModelLiterals(source, renamed);
+    CHECK(out.find("setmodel( \"waw_world_model/tag_origin\" )") != std::string::npos);
+    CHECK(out.find("self, \"tag_origin\" );\n\tplayfxontag( level") != std::string::npos);
+    CHECK(out.find("self, \"tag_origin\" );\n\tplayviewmodelfx") != std::string::npos);
+    CHECK(out.find("[ \"beam\" ], \"tag_origin\" )") != std::string::npos);
+    CHECK(out.find("fx, self, \"tag_origin\" )") != std::string::npos);
+}
+
 TEST_CASE("a non-finite hitbox sphere becomes its box's", "[pipeline]")
 {
     w2b::util::Json model{{"boneInfo",
