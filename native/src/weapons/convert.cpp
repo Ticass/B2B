@@ -15,7 +15,8 @@ namespace w2b::weapons
     namespace
     {
         using Lookup = std::map<std::string_view, std::string_view, std::less<>>;
-        const Lookup dependencyTypes{{"CSPFT_XMODEL", "xmodel"}, {"CSPFT_MATERIAL", "material"}, {"CSPFT_FX", "fx"},
+        // CSPFT_MATERIAL_STREAM: BO1 types adsOverlayShader as a streamed material, WaW as a plain one
+        const Lookup dependencyTypes{{"CSPFT_XMODEL", "xmodel"}, {"CSPFT_MATERIAL", "material"}, {"CSPFT_MATERIAL_STREAM", "material"}, {"CSPFT_FX", "fx"},
             {"CSPFT_SOUND", "sound"}, {"WFT_ANIM_NAME", "xanim"}, {"CSPFT_TRACER", "tracer"},
             {"CSPFT_PHYS_PRESET", "physpreset"}};
         const Lookup classAnimationTypes{
@@ -178,14 +179,14 @@ namespace w2b::weapons
         }
     }
 
-    Weapon Convert(std::string_view name, const InfoFields& source, const Schema& t4, const Schema& t6, const EnumValues* t6Enums)
+    Weapon Convert(std::string_view name, const InfoFields& source, const Schema& sourceSchema, const Schema& t6, const EnumValues* t6Enums)
     {
         Weapon weapon;
         weapon.name = OutputName("weapon", std::string(name));
         for (const auto& [key, field] : source)
         {
             auto value = field;
-            const auto& src = Field(t4, key);
+            const auto& src = Field(sourceSchema, key);
             const bool zoom = key == "adsZoomFov" && src == "CSPFT_FLOAT";
             const std::string_view target = zoom ? std::string_view("adsZoomFov1") : std::string_view(key);
             const auto& dst = Field(t6, target);

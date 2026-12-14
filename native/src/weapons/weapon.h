@@ -52,6 +52,6 @@ namespace w2b::weapons
     inline constexpr std::array<std::string_view, 4> FlameSoundKeys{"flameOffLoopSound", "flameIgniteSound",
                                                                    "flameOnLoopSound", "flameCooldownSound"};
     std::string OutputName(std::string_view kind, std::string name);
-    Weapon Convert(std::string_view name, const InfoFields& source, const Schema& t4, const Schema& t6, const EnumValues* t6Enums = nullptr);
+    Weapon Convert(std::string_view name, const InfoFields& source, const Schema& sourceSchema, const Schema& t6, const EnumValues* t6Enums = nullptr);
     void ApplyWeaponDefaults(Weapon& weapon, const InfoFields& source, const Schema& t6);
 }

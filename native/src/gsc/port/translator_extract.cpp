@@ -48,9 +48,26 @@ namespace w2b::gsc::port
         {
             static const std::vector<std::pair<std::string, std::string>> anchors{
                 {"spawn", R"(level\s+thread\s+\[\[\s*(?:level\.)?round_spawn_func\s*\]\]\s*\(\s*\)\s*;)"},
-                {"wait", R"(\bROUND_WAIT\s*\(\s*\)\s*;)"},
+                // WaW calls round_wait(); BO1's round_think calls [[level.round_wait_func]](), which
+                // its round_start defaults to ::round_wait
+                {"wait", R"((?:\bROUND_WAIT|\[\[\s*level\.round_wait_func\s*\]\])\s*\(\s*\)\s*;)"},
                 {"advance", R"(level\.(\w*round\w*)\s*\+\+\s*;)"}};
             return anchors;
+        }
+
+        // whether the round loop calls its wait through level.round_wait_func (BO1) instead of by name (WaW)
+        bool WaitsThroughPointer(const Tokens& tokens, const Function& loop)
+        {
+            const std::vector<std::string> call{"[[", "level", ".", "round_wait_func", "]]"};
+            for (auto i = static_cast<long long>(loop.bodyOpen); i + 5 <= static_cast<long long>(loop.bodyClose); i++)
+            {
+                bool match = true;
+                for (size_t k = 0; k < call.size() && match; k++)
+                    match = At(tokens, i + static_cast<long long>(k)).Low() == call[k];
+                if (match)
+                    return true;
+            }
+            return false;
         }
 
         std::pair<std::string, std::string> GlueCalls(const std::string& label)
@@ -861,8 +878,16 @@ namespace w2b::gsc::port
             spawning = ExtractEntry(core, "round_spawning");
         if (spawning)
             report.rewrites["WaW drives the spawning: source round_spawning -> round_spawn_func"] += 1;
-        const std::string spawnLines =
+        std::string spawnLines =
             spawning ? "\tlevel.waw2bo2_source_round_spawning = ::" + *spawning + ";\n\tlevel.round_spawn_func = ::" + *spawning + ";\n" : std::string();
+        // the source round_start's default for the wait the loop calls through level.round_wait_func
+        // (BO2's round_start keeps a defined one)
+        if (script->Find("round_wait") && WaitsThroughPointer(script->tokens, *fn))
+            if (const auto waitName = ExtractEntry(core, "round_wait"))
+            {
+                spawnLines += "\tlevel.round_wait_func = ::" + *waitName + ";\n";
+                report.rewrites["WaW drives the round end: source round_wait -> round_wait_func"] += 1;
+            }
         report.rewrites["WaW drives the rounds: source round_think -> round_think_func"] += 1;
         report.extracted.push_back(core + "::" + function + " (round loop -> round_think_func)");
         levelStateParts.push_back("\n// " + core + "::" + function + ": the map's round loop drives the rounds; BO2's glue runs at its anchors\n"

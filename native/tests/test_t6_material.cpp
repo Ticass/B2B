@@ -226,3 +226,127 @@ TEST_CASE("a BO1 feature T6 lacks is dropped and reported", "[materials]")
     CHECK(match.target == "mc_lit_sm_r0c0n0s0_4w3wqfe5");
     CHECK(std::ranges::count(match.notes, std::string("layer 0: 'sc' dropped")) == 1);
 }
+
+#include "materials/prepare.h"
+
+TEST_CASE("an unmatched normal-mapped source technique falls back to a normal-mapped lit donor first", "[materials]")
+{
+    const auto order = w2b::materials::LastResort("mc_sw4_3d_char_skin", {'r', true, true});
+    REQUIRE(order.size() >= 3);
+    CHECK(order[0] == "mc_l_sm_r0c0n0s0");
+    CHECK(order[1] == "mc_l_sm_r0c0n0");
+    CHECK(order[2] == w2b::materials::LastResort("mc_sw4_3d_char_skin").front());
+    CHECK(w2b::materials::LastResort("mc_sw4_3d_char_skin", {'r', false, true}) == w2b::materials::LastResort("mc_sw4_3d_char_skin"));
+}
+
+TEST_CASE("the source surface comes from the material's dominant colour state and texture semantics", "[materials]")
+{
+    w2b::materials::WawMaterial source;
+    w2b::materials::WawStateBits opaque;
+    opaque.srcBlendRgb = "one", opaque.dstBlendRgb = "zero", opaque.alphaTest = "disabled", opaque.colorWriteRgb = true;
+    auto blended = opaque;
+    blended.srcBlendRgb = "srcalpha", blended.dstBlendRgb = "invsrcalpha";
+    source.stateBits = {blended, opaque};
+    source.stateBitsEntry = {0, 1, 1, 1};
+    source.textures.push_back({.semantic = "normalMap"});
+    const auto surface = w2b::materials::SurfaceOf(source);
+    CHECK(surface.blend == 'r');
+    CHECK(surface.normalMap);
+    CHECK_FALSE(surface.specularMap);
+}
+
+TEST_CASE("named material constants take the hash their game's passes use", "[materials]")
+{
+    // BO1's mc_sw4_3d_char_skin passes name Reflection_Amount by 211931156 (c | 0x20 per character)
+    w2b::materials::WawMaterial skin;
+    skin.constants.push_back({.name = "Reflection_Amount"});
+    skin.constants.push_back({.name = "unnamed", .nameHash = 7u});
+    w2b::materials::ResolveNameHashes(skin, "t5");
+    CHECK(skin.constants[0].nameHash == 211931156u);
+    CHECK(skin.constants[1].nameHash == 7u);
+}
+
+#include "shaders/runtime.h"
+
+namespace
+{
+    // a set in WaW's slot order: 4 unlit, 5 emissive, 8 lit
+    w2b::shaders::WawTechniqueSet SourceSet(const std::string& unlit, const std::string& lit)
+    {
+        w2b::shaders::WawTechniqueSet set;
+        set.types.resize(59);
+        set.types[4] = "unlit";
+        set.types[5] = "emissive";
+        set.types[8] = "lit";
+        set.techniques.resize(59);
+        set.techniques[4] = w2b::shaders::WawTechnique{unlit, {}};
+        set.techniques[8] = w2b::shaders::WawTechnique{lit, {}};
+        return set;
+    }
+
+    w2b::materials::WawStateBits Blend(std::string src, std::string dst)
+    {
+        w2b::materials::WawStateBits state;
+        state.srcBlendRgb = std::move(src);
+        state.dstBlendRgb = std::move(dst);
+        state.blendOpRgb = "add";
+        state.alphaTest = "disabled";
+        state.colorWriteRgb = true;
+        return state;
+    }
+} // namespace
+
+TEST_CASE("a source set drawing its unlit technique when lit feeds T6's emissive slot", "[shaders]")
+{
+    w2b::materials::WawMaterial decal;
+    decal.techniqueSet = "wc_unlitdecalblend_multiply";
+    const auto unlitWhenLit = SourceSet("pimp_technique_unlitdecalblend_e975f8dd", "pimp_technique_unlitdecalblend_e975f8dd");
+    CHECK(w2b::shaders::SourceTechniqueIndex(decal, unlitWhenLit, 2) == 4);
+    CHECK(w2b::shaders::SourceTechniqueIndex(decal, unlitWhenLit, 3) == 4);
+
+    w2b::materials::WawMaterial wall;
+    wall.techniqueSet = "wc_l_sm_r0c0";
+    const auto lit = SourceSet("pimp_technique_vertexcolorshaded_445818d", "pimp_technique_lmap_1f91e4d4");
+    CHECK(w2b::shaders::SourceTechniqueIndex(wall, lit, 3) == std::nullopt);
+}
+
+TEST_CASE("T6 slots draw the source technique of the same type, in the source game's own order", "[shaders]")
+{
+    // BO1's order (TechsetConstantsT5.h): 10 lit, 13 lit spot, 31 lit dlight glight
+    w2b::shaders::WawTechniqueSet set;
+    set.types.resize(40);
+    set.techniques.resize(40);
+    for (const auto& [index, type] : std::vector<std::pair<size_t, std::string>>{{4, "unlit"}, {10, "lit"}, {13, "lit spot"}, {31, "lit dlight glight"}})
+    {
+        set.types[index] = type;
+        set.techniques[index] = w2b::shaders::WawTechnique{"technique_" + type, {}};
+    }
+    w2b::materials::WawMaterial wall;
+    wall.techniqueSet = "wc_l_sm_r0c0";
+    CHECK(w2b::shaders::SourceTechniqueIndex(wall, set, 4) == 10);
+    CHECK(w2b::shaders::SourceTechniqueIndex(wall, set, 15) == 31);
+    // T6's spot cookie shapes, which BO1 lacks, draw BO1's plain spot technique
+    CHECK(w2b::shaders::SourceTechniqueIndex(wall, set, 9) == 13);
+    CHECK(w2b::shaders::SourceTechniqueIndex(wall, set, 13) == std::nullopt);
+}
+
+TEST_CASE("a self-lit source pass bound to the emissive slot brings its blend", "[shaders]")
+{
+    w2b::materials::WawMaterial decal;
+    decal.techniqueSet = "wc_unlitdecalblend_multiply";
+    decal.stateBits = {Blend("zero", "srccolor")};
+    decal.stateBitsEntry = {-1, -1, -1, -1, 0};
+
+    w2b::materials::T6Material donor;
+    donor.stateBits = {w2b::materials::ToT6(Blend("srcalpha", "invsrcalpha")), w2b::materials::ToT6(Blend("zero", "srccolor"))};
+    donor.stateBitsEntry = {-1, -1, 1, 0};
+    w2b::util::Json runtime{{"active", w2b::util::Json::array({w2b::util::Json{{"slot", 2}}, w2b::util::Json{{"slot", 3}}})}};
+    runtime["source_states"]["2"] = 4;
+    runtime["source_states"]["3"] = 4;
+
+    const auto changed = w2b::shaders::ApplySourcePassStates(decal, donor, runtime);
+    CHECK(changed == std::vector<int>{3});
+    const auto& emissive = donor.stateBits[static_cast<size_t>(donor.stateBitsEntry[3])];
+    CHECK(emissive.srcBlendRgb == "zero");
+    CHECK(emissive.dstBlendRgb == "srccolor");
+}

@@ -113,4 +113,19 @@ namespace w2b::materials
             addUnlit();
         return result;
     }
+
+    std::vector<std::string> LastResort(std::string_view name, const SourceSurface& surface)
+    {
+        auto fallback = LastResort(name);
+        if (fallback.empty() || !surface.normalMap)
+            return fallback;
+        const std::string prefix = ParseTechnique(name).family == Family::world ? "wc_" : "mc_";
+        const auto base = prefix + "l_sm_" + surface.blend + "0c0n0";
+        std::vector<std::string> result;
+        if (surface.specularMap)
+            result.push_back(base + "s0");
+        result.push_back(base);
+        result.insert(result.end(), fallback.begin(), fallback.end());
+        return result;
+    }
 }

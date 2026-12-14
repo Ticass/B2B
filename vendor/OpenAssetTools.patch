@@ -1295,17 +1295,16 @@ index 0106f665..3ad7fbea 100644
  } // namespace T4
 diff --git a/src/ObjWriting/Game/T4/Material/SourceTechniqueSetDumperT4.h b/src/ObjWriting/Game/T4/Material/SourceTechniqueSetDumperT4.h
 new file mode 100644
-index 00000000..994a3cfe
+index 00000000..5b245f60
 --- /dev/null
 +++ b/src/ObjWriting/Game/T4/Material/SourceTechniqueSetDumperT4.h
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,80 @@
 +#pragma once
 +#include "Dumping/AssetDumpingContext.h"
 +#include "Game/T4/T4.h"
 +#include "Material/SourceTechniqueSetDumper.h"
 +
 +#include <array>
-+#include <numeric>
 +
 +namespace T4
 +{
@@ -1375,15 +1374,9 @@ index 00000000..994a3cfe
 +
 +    inline void DumpSourceTechniqueSet(AssetDumpingContext& context, const MaterialTechniqueSet* set)
 +    {
-+        static const auto slots = []
-+        {
-+            std::array<int, TECHNIQUE_COUNT> identity{};
-+            std::iota(identity.begin(), identity.end(), 0);
-+            return identity;
-+        }();
 +        source_techset::Dump(context,
 +                             set,
-+                             {{MTL_ARG_LITERAL_VERTEX_CONST, MTL_ARG_LITERAL_PIXEL_CONST, MTL_ARG_CODE_VERTEX_CONST, MTL_ARG_CODE_PIXEL_CONST}, slots});
++                             {{MTL_ARG_LITERAL_VERTEX_CONST, MTL_ARG_LITERAL_PIXEL_CONST, MTL_ARG_CODE_VERTEX_CONST, MTL_ARG_CODE_PIXEL_CONST}, techniqueTypeNames});
 +    }
 +} // namespace T4
 diff --git a/src/ObjWriting/Game/T4/ObjWriterT4.cpp b/src/ObjWriting/Game/T4/ObjWriterT4.cpp
@@ -1674,10 +1667,10 @@ index 00000000..b0ac58e0
 +} // namespace fx
 diff --git a/src/ObjWriting/Game/T5/Maps/WorldConverterDumperT5.cpp b/src/ObjWriting/Game/T5/Maps/WorldConverterDumperT5.cpp
 new file mode 100644
-index 00000000..f8dbb8e9
+index 00000000..3a0650e6
 --- /dev/null
 +++ b/src/ObjWriting/Game/T5/Maps/WorldConverterDumperT5.cpp
-@@ -0,0 +1,855 @@
+@@ -0,0 +1,861 @@
 +#include "WorldConverterDumperT5.h"
 +
 +#include "Maps/WorldInterchange.h"
@@ -1703,8 +1696,9 @@ index 00000000..f8dbb8e9
 +    using nlohmann::json;
 +
 +    // The interchange formats predate T5; these are the versions whose
-+    // payload a T5 world fills completely.
-+    constexpr uint32_t GFX_WORLD_VERSION = 6;
++    // payload a T5 world fills completely. Version 7 adds each static model's
++    // compiled lighting (GfxStaticModelInst lightingOrigin and groundLighting).
++    constexpr uint32_t GFX_WORLD_VERSION = 7;
 +    constexpr uint32_t CLIP_MAP_VERSION = 9;
 +    // T5's GfxCompressedLightGridColors has T4's 56x3 byte shape, but its
 +    // colour encoding has not been measured against BO1's renderer yet, so
@@ -2174,6 +2168,11 @@ index 00000000..f8dbb8e9
 +            Write(stream, model.flags);
 +            Write(stream, model.cullDist);
 +            Write(stream, static_cast<uint32_t>(Byte(model.primaryLightIndex)));
++            // BlackOps.exe sub_71E200 lights the model from these: groundLighting, when set, is its whole
++            // model-lighting texel (sub_70C4D0's A8R8G8B8 layout), else the grid at lightingOrigin
++            const auto& inst = world.dpvs.smodelInsts[i];
++            WriteArray(stream, inst.lightingOrigin, 3);
++            Write(stream, inst.groundLighting.packed);
 +        }
 +    }
 +
@@ -2589,50 +2588,24 @@ index 00000000..e9080ef0
 +} // namespace world_converter
 diff --git a/src/ObjWriting/Game/T5/Material/SourceTechniqueSetDumperT5.h b/src/ObjWriting/Game/T5/Material/SourceTechniqueSetDumperT5.h
 new file mode 100644
-index 00000000..8ff95333
+index 00000000..a89dda12
 --- /dev/null
 +++ b/src/ObjWriting/Game/T5/Material/SourceTechniqueSetDumperT5.h
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,16 @@
 +#pragma once
 +#include "Dumping/AssetDumpingContext.h"
-+#include "Game/T4/Material/SourceTechniqueSetDumperT4.h"
 +#include "Game/T5/T5.h"
 +#include "Game/T5/Techset/TechsetConstantsT5.h"
 +#include "Material/SourceTechniqueSetDumper.h"
 +
-+#include <algorithm>
-+#include <array>
-+#include <cstring>
-+#include <iterator>
-+
 +namespace T5
 +{
-+    // Black Ops' own technique for each World at War slot, matched by technique
-+    // type name; -1 for the World at War types Black Ops dropped. Black Ops'
-+    // added types (dlight, glight, alpha, remap, nvintz) have no slot.
-+    inline const std::array<int, T4::TECHNIQUE_COUNT>& WorldAtWarSlotSources()
-+    {
-+        static const auto sources = []
-+        {
-+            std::array<int, T4::TECHNIQUE_COUNT> out{};
-+            for (std::size_t slot = 0; slot < out.size(); ++slot)
-+            {
-+                const auto* match = std::find_if(std::begin(techniqueTypeNames),
-+                                                 std::end(techniqueTypeNames),
-+                                                 [&](const char* name) { return std::strcmp(name, T4::techniqueTypeNames[slot]) == 0; });
-+                out[slot] = match == std::end(techniqueTypeNames) ? -1 : static_cast<int>(match - std::begin(techniqueTypeNames));
-+            }
-+            return out;
-+        }();
-+        return sources;
-+    }
-+
 +    inline void DumpSourceTechniqueSet(AssetDumpingContext& context, const MaterialTechniqueSet* set)
 +    {
 +        source_techset::Dump(context,
 +                             set,
 +                             {{MTL_ARG_LITERAL_VERTEX_CONST, MTL_ARG_LITERAL_PIXEL_CONST, MTL_ARG_CODE_VERTEX_CONST, MTL_ARG_CODE_PIXEL_CONST},
-+                              WorldAtWarSlotSources()});
++                              techniqueTypeNames});
 +    }
 +} // namespace T5
 diff --git a/src/ObjWriting/Game/T5/ObjWriterT5.cpp b/src/ObjWriting/Game/T5/ObjWriterT5.cpp
@@ -2872,10 +2845,10 @@ index 5c7275f7..cdb3ac0b 100644
      };
 diff --git a/src/ObjWriting/Material/SourceTechniqueSetDumper.h b/src/ObjWriting/Material/SourceTechniqueSetDumper.h
 new file mode 100644
-index 00000000..afdbb574
+index 00000000..65b51a11
 --- /dev/null
 +++ b/src/ObjWriting/Material/SourceTechniqueSetDumper.h
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,109 @@
 +#pragma once
 +#include "Dumping/AbstractAssetDumper.h"
 +#include "Dumping/AssetDumpingContext.h"
@@ -2886,10 +2859,11 @@ index 00000000..afdbb574
 +#include <string>
 +
 +// waw_techniquesets/<name>.json: a source game's technique set with the shader
-+// bytecode each pass runs, for measured cross-engine shader translation. The
-+// techniques are listed in World at War's slot order (T4::MaterialTechniqueType)
-+// whatever the game: Layout::slotSources[i] is the set's own index of the
-+// technique for World at War slot i, or -1 when the game has none there.
++// bytecode each pass runs, for measured cross-engine shader translation. Every
++// technique is listed in the game's own MaterialTechniqueType order, the order
++// its materials' stateBitsEntry uses, each with its technique type name as OAT's
++// techniqueTypeNames tables spell it ("lit spot dlight glight"), so a reader maps
++// another engine's slots by meaning and drops nothing.
 +namespace source_techset
 +{
 +    // the game's shader argument types whose value is not a name hash
@@ -2905,7 +2879,7 @@ index 00000000..afdbb574
 +    struct Layout
 +    {
 +        ArgumentTypes arguments;
-+        std::span<const int> slotSources;
++        std::span<const char* const> typeNames; // the game's technique types, in its slot order
 +    };
 +
 +    template<typename Shader> void DumpProgram(AssetDumpingContext& context, const char* stage, const Shader* shader)
@@ -2942,11 +2916,13 @@ index 00000000..afdbb574
 +        return out;
 +    }
 +
-+    template<typename Technique> nlohmann::json DumpTechnique(AssetDumpingContext& context, const Technique* technique, const ArgumentTypes& types)
++    template<typename Technique>
++    nlohmann::json DumpTechnique(AssetDumpingContext& context, const Technique* technique, const char* type, const ArgumentTypes& types)
 +    {
 +        nlohmann::json out = nlohmann::json::object();
 +        if (!technique)
 +            return out;
++        out["type"] = type;
 +        out["name"] = technique->name;
 +        out["passes"] = nlohmann::json::array();
 +        for (unsigned p = 0; p < technique->passCount; ++p)
@@ -2965,9 +2941,9 @@ index 00000000..afdbb574
 +    {
 +        if (!set || !set->name || set->name[0] == ',')
 +            return;
-+        nlohmann::json out{{"name", set->name}, {"techniques", nlohmann::json::array()}};
-+        for (const int source : layout.slotSources)
-+            out["techniques"].push_back(DumpTechnique(context, source < 0 ? nullptr : set->techniques[source], layout.arguments));
++        nlohmann::json out{{"name", set->name}, {"types", layout.typeNames}, {"techniques", nlohmann::json::array()}};
++        for (std::size_t slot = 0; slot < layout.typeNames.size(); ++slot)
++            out["techniques"].push_back(DumpTechnique(context, set->techniques[slot], layout.typeNames[slot], layout.arguments));
 +        if (const auto file = context.OpenAssetFile(std::string("waw_techniquesets/") + set->name + ".json"))
 +            *file << out.dump(2);
 +    }

@@ -1,6 +1,7 @@
 // WaW visions, the LUT atlas and the film overlay (see visions.h).
 #include "visions.h"
 
+#include "bo1_bloom.h"
 #include "bo1_film.h"
 #include "core/asset_paths.h"
 #include "core/encoding.h"
@@ -512,10 +513,76 @@ namespace w2b::visions
         // texture argument location: sampler << 8 | texture
         constexpr long long SLOT_1 = 0x101;
 
+        // the vision whose values a single T6 bloom chain carries: the one the level starts with (createart) or
+        // its scripts set most, then the first by name
+        struct ChainChoice
+        {
+            std::string vision;
+            size_t calls = 0;
+        };
+
+        template <class Eligible>
+        std::optional<ChainChoice> ChainVision(const std::map<std::string, Json>& visions, const std::map<std::string, size_t>& nakedCalls, Eligible eligible)
+        {
+            std::optional<ChainChoice> chosen;
+            for (const auto& [vision, fields] : visions)
+                if (eligible(vision, fields))
+                {
+                    const auto it = nakedCalls.find(vision);
+                    const size_t n = it == nakedCalls.end() ? 0 : it->second;
+                    if (!chosen || n > chosen->calls)
+                        chosen = ChainChoice{vision, n};
+                }
+            return chosen;
+        }
+
+        // BO1's post chain on T6's bloom passes (bo1_bloom.h), with the chain vision's bloom
+        void StageBo1Chain(const fs::path& project, const fs::path& techsetDump, const std::map<std::string, Json>& visions,
+                           const std::map<std::string, size_t>& nakedCalls, const bo1::Programs& programs, Json& report)
+        {
+            for (const char* name : {"bloom_downsample", "bloom_downsample_convolution", "bloom_blur_x", "bloom_blur_y", "bloom_combine_hilo", "bloom_apply"})
+                if (!IsFile(techsetDump / "materials" / files::FromUtf8(std::string(name) + ".json")))
+                {
+                    report["errors"].push_back(std::string("stock T6 code material ") + name + " missing from the technique dump: BO1 bloom not drawn");
+                    return;
+                }
+            const auto choice = ChainVision(visions, nakedCalls, [](const std::string& name, const Json&) { return name != IDENTITY_VISION; });
+            if (!choice)
+                return;
+            const auto* vision = &choice->vision;
+            const auto bloom = bo1::ReadBloom(visions.at(*vision));
+            const auto chain = bo1::PostChainHlsl(programs, bloom);
+            const std::pair<const char*, const std::string*> passes[] = {{"bloom_downsample", &chain.downsample}, {"bloom_downsample_convolution", &chain.convolution},
+                                                                         {"bloom_blur_x", &chain.blurX},          {"bloom_blur_y", &chain.blurY},
+                                                                         {"bloom_combine_hilo", &chain.combine},  {"bloom_apply", &chain.apply}};
+            for (const auto& [name, hlsl] : passes)
+            {
+                OverrideCodeMaterial(project, techsetDump, name, *hlsl, {});
+                report["mod_materials"].push_back(name);
+            }
+            report["bo1_chain"] = Json{{"vision", *vision},
+                                       {"selection_score", choice->calls},
+                                       {"blur_radius", bloom.blurRadius},
+                                       {"streak_x", bo1::StreakDrawn(bloom.streakX)},
+                                       {"streak_y", bo1::StreakDrawn(bloom.streakY)},
+                                       {"resolution", "BO1's W/2, W/4 and W/8 targets drawn on T6's fixed 720-line bloom targets (W/4, W/8 of a 1280-wide frame)"}};
+            for (const auto& [name, fields] : visions)
+                if (name != IDENTITY_VISION && name != *vision && !(bo1::ReadBloom(fields) == bloom))
+                    report["notes"][name].push_back("bloom (r_bloom*, streaks included) is " + *vision + "'s: one T6 bloom chain");
+        }
+
         // glow.stage: one overlay material per vision (plus the identity vision)
         Json StageGlow(const fs::path& project, const Json& grading, const fs::path& techsetDump, const std::map<std::string, size_t>& nakedCalls,
-                       const source_game::VisionFilm model)
+                       const source_game::VisionFilm model, const std::optional<fs::path>& bo1Programs)
         {
+            const bool bo1Film = model == source_game::VisionFilm::BlackOps;
+            std::optional<bo1::Programs> programs;
+            if (bo1Film)
+            {
+                if (!bo1Programs)
+                    throw std::runtime_error("BO1 visions need BO1's post programs: no stock zone defines the technique set bloom_apply_ldr");
+                programs.emplace(*bo1Programs);
+            }
             std::optional<shaders::T6TechniqueSet> base;
             {
                 std::vector<fs::path> found;
@@ -560,33 +627,30 @@ namespace w2b::visions
             size_t slot = 0;
             while (!base->techniques[slot].technique)
                 slot++;
-            Json report{{"overlays", Json::object()}, {"glow", Json::object()}, {"notes", Json::object()}, {"materials", Json::array()}, {"errors", Json::array()}, {"technique_donor", base->name}};
+            Json report{{"overlays", Json::object()},  {"glow", Json::object()}, {"notes", Json::object()},           {"materials", Json::array()},
+                        {"errors", Json::array()},     {"gaps", Json::array()}, {"technique_donor", base->name}};
             std::map<std::string, Json> visions{{IDENTITY_VISION, Json{{"r_filmenable", "0"}}}};
             for (const auto& [name, fields] : grading.items())
                 visions[name] = fields;
 
-            // WaW has no bloom besides its glow: bloom_apply always loses T6's bloom term
             report["mod_materials"] = Json::array();
+            if (bo1Film)
+                StageBo1Chain(project, techsetDump, visions, nakedCalls, *programs, report);
+            // WaW has no bloom besides its glow: bloom_apply always loses T6's bloom term
             const std::vector<std::string> chainMaterials{"bloom_apply", "bloom_downsample", "bloom_blur_x", "bloom_blur_y", "bloom_combine_hilo"};
-            bool stock = true;
+            // BO1's chain replaces WaW's glow and T6's bloom (StageBo1Chain)
+            bool stock = !bo1Film;
             for (const auto& name : chainMaterials)
-                if (!IsFile(techsetDump / "materials" / files::FromUtf8(name + ".json")))
+                if (stock && !IsFile(techsetDump / "materials" / files::FromUtf8(name + ".json")))
                 {
                     report["errors"].push_back("stock T6 code material " + name + " missing from the technique dump: T6 bloom kept, WaW glow not drawn");
                     stock = false;
                 }
             // one chain, so one vision's setup and radius: the glowing vision the level starts with (createart),
             // else the one its scripts set most, then the first by name
-            std::optional<std::string> chainVision;
-            size_t calls = 0;
-            for (const auto& [vision, fields] : visions)
-                if (Glow(fields))
-                {
-                    const auto it = nakedCalls.find(vision);
-                    const size_t n = it == nakedCalls.end() ? 0 : it->second;
-                    if (!chainVision || n > calls)
-                        chainVision = vision, calls = n;
-                }
+            const auto glowChoice = ChainVision(visions, nakedCalls, [](const std::string&, const Json& fields) { return Glow(fields).has_value(); });
+            const auto chainVision = glowChoice ? std::optional<std::string>(glowChoice->vision) : std::nullopt;
+            const size_t calls = glowChoice ? glowChoice->calls : 0;
             const bool chain = stock && chainVision;
             double glowRange = 0;
             if (stock)
@@ -632,8 +696,8 @@ namespace w2b::visions
                         notes.push_back("glow cutoff, desaturation and radius are " + *chainVision + "'s (one T6 bloom chain); intensity is this vision's");
                 }
                 // the identity overlay draws no film in either game
-                const bool bo1 = model == source_game::VisionFilm::BlackOps && vision != IDENTITY_VISION;
-                const auto code = shaders::CompileHlsl(PixelHlsl(bo1 ? bo1::FilmHlsl(bo1::ReadGrade(fields)) : FilmHlsl(fields)), "ps_5_0");
+                const bool bo1Overlay = bo1Film && vision != IDENTITY_VISION;
+                const auto code = shaders::CompileHlsl(PixelHlsl(bo1Overlay ? bo1::OverlayFilmHlsl(*programs, bo1::ReadGrade(fields)) : FilmHlsl(fields)), "ps_5_0");
                 const auto shader = "waw/overlay_" + hash::Sha256Hex(code).substr(0, 20);
                 const auto target = project / "shader_bin" / files::FromUtf8("ps_" + shader + ".cso");
                 fs::create_directories(target.parent_path());
@@ -985,7 +1049,12 @@ namespace w2b::visions
                 grading[FILM_TWEAK_GRADE] = tweak;
                 report["film_tweak"] = tweak;
             }
-            const auto overlays = StageGlow(project, grading, *techsetDump, nakedCalls, request.film);
+            // BO1's post programs come from the stock zone that defines its bloom technique sets
+            std::optional<fs::path> bo1Programs;
+            if (request.film == source_game::VisionFilm::BlackOps && request.stock)
+                if (const auto found = request.stock->RootFor("techniqueset", "bloom_apply_ldr"))
+                    bo1Programs = found->second;
+            const auto overlays = StageGlow(project, grading, *techsetDump, nakedCalls, request.film, bo1Programs);
             init.emplace_back("    level.waw2bo2_vision_overlays = [];");
             for (const auto& [name, material] : overlays["overlays"].items())
             {

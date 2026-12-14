@@ -41,7 +41,4 @@ namespace w2b::visions::bo1
     // with hdrControl0.x = exposure / 8 (BlackOps.exe sub_6C22D0); the linker gives the converted world
     // the T6 exposure that binds the same hdrControl0.x
     std::array<double, 3> Apply(const Grade& grade, const std::array<double, 3>& scene);
-
-    // the grade as an HLSL function film(float3 x)
-    std::vector<std::string> FilmHlsl(const Grade& grade);
 } // namespace w2b::visions::bo1

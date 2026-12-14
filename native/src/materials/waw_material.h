@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace w2b::materials
@@ -110,4 +111,7 @@ namespace w2b::materials
     {
         return material.skyModel || material.techniqueSet.starts_with("mc_sky");
     }
+
+    // gives each named texture and constant the hash its game's technique arguments name it by ("t4" WaW, "t5" BO1)
+    void ResolveNameHashes(WawMaterial& material, std::string_view game);
 } // namespace w2b::materials

@@ -1,5 +1,4 @@
 // BO1's vision grade: the S-curve and the three-zone film (visions/bo1_film.h)
-#include "shaders/d3d.h"
 #include "visions/bo1_film.h"
 
 #include <catch2/catch_approx.hpp>
@@ -57,14 +56,4 @@ TEST_CASE("a BO1 colour temperature under the reference white warms the frame", 
     fields["r_filmcolortemp"] = "4000 4000 4000";
     const auto out = bo1::Apply(bo1::ReadGrade(fields), {0.6, 0.6, 0.6});
     CHECK(out[0] > out[2]);
-}
-
-TEST_CASE("a BO1 grade compiles as the overlay's film function", "[visions]")
-{
-    auto lines = bo1::FilmHlsl(bo1::ReadGrade(NeutralFilm()));
-    std::string source;
-    for (const auto& line : lines)
-        source += line + "\n";
-    source += "float4 main(float4 pos : SV_Position) : SV_Target0 { return float4(film(pos.xyz / 1000.0), 1.0); }\n";
-    CHECK_FALSE(w2b::shaders::CompileHlsl(source, "ps_5_0").empty());
 }

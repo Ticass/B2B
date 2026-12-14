@@ -31,14 +31,10 @@ namespace w2b::gsc::port
             for (; i < tokens.size(); ++i)
             {
                 const auto& text = tokens[i].text;
-                if (In(text, {"(", "[", "[["}))
-                    ++depth;
-                else if (In(text, {")", "]", "]]"}))
-                {
-                    if (depth == 0)
-                        break;
-                    --depth;
-                }
+                const int change = BracketDepthChange(tokens[i]);
+                if (change < 0 && depth == 0)
+                    break;
+                depth += change;
                 if (text == "," && depth == 0)
                 {
                     args.push_back(tokens.subspan(start, i - start));

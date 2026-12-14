@@ -35,6 +35,10 @@ namespace w2b::gsc
     // index of the token closing tokens[i] (open_/close_ punctuation)
     size_t Match(const std::vector<Token>& tokens, size_t i, std::string_view open, std::string_view close);
 
+    // how far a token moves bracket nesting: T4 reads "[[" and "]]" as two brackets, so
+    // a[b[i]] closes two levels with its single "]]" token
+    int BracketDepthChange(const Token& token);
+
     Script Parse(std::string_view source, const std::string& path);
 
     struct Ref

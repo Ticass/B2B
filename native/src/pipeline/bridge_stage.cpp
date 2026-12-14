@@ -196,6 +196,19 @@ namespace w2b::pipeline
             return count;
         }
 
+        // a static model as BSP/models.json places it; the compiled lighting, when the world carries it, is the source's
+        Json Placement(const world::WorldStaticModel& model)
+        {
+            Json placement{{"name", model.name}, {"origin", model.origin}, {"axis", model.axis}, {"scale", model.scale}, {"flags", model.flags},
+                           {"cullDist", model.cullDistance}, {"primaryLightIndex", model.primaryLight},
+                           {"reflectionProbeIndex", model.reflectionProbe}};
+            if (!model.lighting)
+                return placement;
+            placement["lightingOrigin"] = model.lighting->origin;
+            placement["groundLighting"] = model.lighting->groundLighting;
+            return placement;
+        }
+
         // client-side script_models (spawnflag 2) whose targetname a WaW client
         // listener drives become server entities: the port runs those listeners on the server
         std::vector<std::string> NetworkClientModels(const fs::path& entitiesJson, const Names& listened)
@@ -247,6 +260,7 @@ namespace w2b::pipeline
             void OpenSources();
             void StageIwdWeapons(const std::vector<fs::path>& mapIwdDirs);
             std::optional<fs::path> WaveletBooks() const;
+            fs::path SourceWeaponFields() const;
             void StageGeometry();
             void OpenModToolsSources();
             void PortScripts();
@@ -334,6 +348,13 @@ namespace w2b::pipeline
                     overrides.push_back(folder);
             recovery_ = std::make_unique<textures::IwdRecovery>(imageIwds_, projectRoot_ / "wavelet_src", WaveletBooks(), sourceImages, overrides);
             StageIwdWeapons(overrides);
+        }
+
+        // The source game's weapon field table (source_game weaponFields); empty without a source install
+        fs::path BridgeStage::SourceWeaponFields() const
+        {
+            const auto* game = o_.wawRoot ? source_game::Installed(*o_.wawRoot) : nullptr;
+            return game ? fs::path(game->weaponFields) : fs::path();
         }
 
         // The binary holding the wavelet IWI code books: the source game's own when it ships them (BO1), else the
@@ -614,9 +635,7 @@ namespace w2b::pipeline
             {
                 Json placements = Json::array();
                 for (const auto& model : staticModels_)
-                    placements.push_back(Json{{"name", model.name}, {"origin", model.origin}, {"axis", model.axis}, {"scale", model.scale}, {"flags", model.flags},
-                                              {"cullDist", model.cullDistance}, {"primaryLightIndex", model.primaryLight},
-                                              {"reflectionProbeIndex", model.reflectionProbe}});
+                    placements.push_back(Placement(model));
                 const auto result = models::StageModels(projectRoot_, extract::ResourceRoot() / "vendor/OpenAssetToolsT6/raw/t6/partclassification.csv",
                                                         roots_, std::move(placements), {extra.begin(), extra.end()},
                                                         {entityBoxModels_.begin(), entityBoxModels_.end()});
@@ -929,7 +948,7 @@ namespace w2b::pipeline
             auto* stock = stock_ ? &*stock_ : nullptr;
             if (stock)
                 compiledWeapons_ = Union(compiledWeapons_, bridge::EngineZoneWeapons(report_, roots_, projectRoot_, compiledWeapons_, *stock));
-            weaponReport_ = bridge::StageWeapons(report_, roots_, projectRoot_, compiledWeapons_, scriptModels_, stock, compiledSounds_);
+            weaponReport_ = bridge::StageWeapons(report_, roots_, projectRoot_, compiledWeapons_, scriptModels_, stock, compiledSounds_, SourceWeaponFields());
             auto effectNames = fxNames;
             if (weaponReport_)
                 for (const auto& name : Difference(NameSet((*weaponReport_)["dependencies"].value("fx", Json::array())), Names(fxNames.begin(), fxNames.end())))

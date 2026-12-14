@@ -41,7 +41,8 @@ namespace w2b::pipeline::bridge
                             extract::StockWaw& stock);
 
     std::optional<util::Json> StageWeapons(BridgeReport& report, std::vector<fs::path>& roots, const fs::path& projectRoot, const Names& weapons,
-                                         const Names& scriptModels, extract::StockWaw* stock, Names& sounds);
+                                         const Names& scriptModels, extract::StockWaw* stock, Names& sounds,
+                                         const fs::path& sourceWeaponFields);
 
     // recover_script_models: the wanted models some WaW zone (or, with
     // `source`, a WaW Mod Tools source) defines; `roots` widens to the dumps

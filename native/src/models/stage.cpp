@@ -263,8 +263,10 @@ namespace w2b::models
             weapons::CopySource(csv, project / csv.filename());
         else
             errors.push_back(files::Utf8(csv) + " missing");
+        // the compiled lighting origin, when the source world carries one, is where the source game sampled the grid
         for (auto& placement : placements)
-            if (const auto model = bounds.find(placement.at("name").get_ref<const std::string&>()); model != bounds.end())
+            if (const auto model = bounds.find(placement.at("name").get_ref<const std::string&>());
+                model != bounds.end() && !placement.contains("lightingOrigin"))
                 placement["lightingOrigin"] = LightingOrigin(placement, model->second);
         files::WriteText(project / "BSP/models.json", util::JsonDumps({{"models", std::move(placements)}}, 1) + '\n');
         return {{"materials", std::move(materials)}, {"errors", std::move(errors)},

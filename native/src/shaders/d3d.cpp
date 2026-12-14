@@ -17,6 +17,8 @@ namespace w2b::shaders
     {
         // Strictness + IEEE strictness, as shaders.COMPILE_FLAGS.
         constexpr UINT COMPILE_FLAGS = (1u << 11) | (1u << 13);
+        // SM3 programs keep D3D9 syntax (sampler2D, tex2D): backwards compatibility in place of strictness
+        constexpr UINT LEGACY_COMPILE_FLAGS = (1u << 12) | (1u << 13);
 
         struct Compiler
         {
@@ -85,14 +87,15 @@ namespace w2b::shaders
         // D3DCompile is ~20 ms a program and a pure function of these: reuse
         // results across builds (only successes are stored)
         static const std::string compiler = cache::FileIdentity(SystemCompilerPath());
-        const auto key = cache::Key({"hlsl", profile, std::to_string(COMPILE_FLAGS), compiler, source});
+        const UINT flags = profile.ends_with("_3_0") ? LEGACY_COMPILE_FLAGS : COMPILE_FLAGS;
+        const auto key = cache::Key({"hlsl", profile, std::to_string(flags), compiler, source});
         if (auto cached = cache::Load("hlsl_compile", key))
             return std::move(*cached);
         ID3DBlob* code = nullptr;
         ID3DBlob* errors = nullptr;
         const std::string target(profile);
         const auto hr =
-            Load().compile(source.data(), source.size(), "waw_translated.hlsl", nullptr, nullptr, "main", target.c_str(), COMPILE_FLAGS, 0, &code, &errors);
+            Load().compile(source.data(), source.size(), "waw_translated.hlsl", nullptr, nullptr, "main", target.c_str(), flags, 0, &code, &errors);
         const std::string diagnostics = errors ? BlobBytes(errors) : std::string();
         if (FAILED(hr))
         {

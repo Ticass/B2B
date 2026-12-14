@@ -51,7 +51,8 @@ set(OAT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/OpenAssetTools" CACHE PATH "O
 set(OAT_LIB_DIR "${OAT_DIR}/build/lib/Release_x64")
 set(OAT_LIBS Unlinking ZoneLoading ObjWriting ObjLoading ObjImage ZoneCommon Cryptography ObjCommon Common Parser XMemCompress Utils
     minilzo salsa20 lzx minizip zlib libtomcrypt libtommath lz4)
-add_library(w2b_oat STATIC src/oat/run_unlinker.cpp src/oat/loaded_zones.cpp src/oat/zone_dumper.cpp src/oat/waw_assets.cpp src/oat/waw_menus.cpp src/oat/waw_tables.cpp)
+add_library(w2b_oat STATIC src/oat/run_unlinker.cpp src/oat/loaded_zones.cpp src/oat/zone_dumper.cpp src/oat/waw_assets.cpp src/oat/waw_menus.cpp src/oat/waw_tables.cpp
+    src/oat/t6_code_constants.cpp)
 set_target_properties(w2b_oat PROPERTIES CXX_STANDARD 23)
 target_include_directories(w2b_oat PUBLIC src)
 target_include_directories(w2b_oat SYSTEM PRIVATE
@@ -85,7 +86,7 @@ target_link_libraries(w2b_shaders PUBLIC w2b_core)
 
 add_library(w2b_shaderruntime STATIC src/shaders/output.cpp src/shaders/runtime.cpp src/shaders/runtime_analysis.cpp src/shaders/runtime_contracts.cpp
     src/shaders/native_probes.cpp)
-target_link_libraries(w2b_shaderruntime PUBLIC w2b_shaders w2b_materials w2b_gsc w2b_core)
+target_link_libraries(w2b_shaderruntime PUBLIC w2b_shaders w2b_materials w2b_gsc w2b_core PRIVATE w2b_oat)
 
 add_library(w2b_audio STATIC
     src/audio/convert.cpp
@@ -246,7 +247,7 @@ target_link_libraries(w2b_extract PUBLIC w2b_core w2b_materials w2b_shaders PRIV
 add_library(w2b_strings STATIC src/strings/localization.cpp)
 target_link_libraries(w2b_strings PUBLIC w2b_core w2b_gsc w2b_weapons w2b_extract)
 
-add_library(w2b_visions STATIC src/visions/visions.cpp src/visions/bo1_film.cpp)
+add_library(w2b_visions STATIC src/visions/visions.cpp src/visions/bo1_film.cpp src/visions/bo1_bloom.cpp)
 target_link_libraries(w2b_visions PUBLIC w2b_core w2b_gsc w2b_extract w2b_shaders w2b_materials)
 
 add_library(w2b_pipeline STATIC src/pipeline/finish.cpp src/pipeline/audit.cpp src/pipeline/knowledge.cpp src/pipeline/driver.cpp
@@ -274,7 +275,7 @@ enable_testing()
 if(EXISTS "${OAT_THIRDPARTY}/catch2/CMakeLists.txt")
     add_subdirectory("${OAT_THIRDPARTY}/catch2" catch2 EXCLUDE_FROM_ALL)
     add_executable(w2b_tests tests/test_text.cpp tests/test_registers.cpp tests/test_translate.cpp
-        tests/test_world_vertices.cpp tests/test_world_fbx.cpp tests/test_collision_world.cpp tests/test_textures.cpp tests/test_launcher.cpp tests/test_extract.cpp tests/test_pipeline.cpp tests/test_t6_material.cpp tests/test_gsc.cpp tests/test_source_game.cpp tests/test_shader_analysis.cpp tests/test_xanim_notes.cpp tests/test_light_grid.cpp tests/test_lightmap.cpp tests/test_primary_lights.cpp tests/test_visions.cpp tests/test_effects.cpp tests/test_probe_stage.cpp)
+        tests/test_world_vertices.cpp tests/test_world_fbx.cpp tests/test_collision_world.cpp tests/test_textures.cpp tests/test_launcher.cpp tests/test_extract.cpp tests/test_pipeline.cpp tests/test_t6_material.cpp tests/test_gsc.cpp tests/test_source_game.cpp tests/test_shader_analysis.cpp tests/test_xanim_notes.cpp tests/test_light_grid.cpp tests/test_lightmap.cpp tests/test_primary_lights.cpp tests/test_visions.cpp tests/test_bo1_bloom.cpp tests/test_effects.cpp tests/test_probe_stage.cpp)
     target_link_libraries(w2b_tests PRIVATE w2b_shaders w2b_world w2b_launcher w2b_extract w2b_pipeline w2b_models w2b_visions w2b_sound Catch2::Catch2WithMain)
     add_executable(fake_unlinker tests/fake_unlinker.cpp)
     add_dependencies(w2b_tests fake_unlinker)

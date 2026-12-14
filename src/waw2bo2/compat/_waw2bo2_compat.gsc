@@ -1905,18 +1905,28 @@ waw_weapon_known( name )
     return isdefined( name ) && isdefined( level.waw2bo2_weapons ) && isdefined( level.waw2bo2_weapons[name] ) && level.waw2bo2_weapons[name] != "";
 }
 
-waw_include_weapon( name, in_box, collector, weighting_func )
+// takes the map's include_weapon arguments in the map's own shape: WaW's
+// ( name, in_box, weighting_func ), Black Ops' ( name, in_box, collector,
+// weighting_func ); level.waw_include_zombie_weapon_params is the parameter
+// count of the map's include_zombie_weapon, which include_weapon forwards to
+waw_include_weapon( name, in_box, third, fourth )
 {
     weapon = waw_weapon( name );
     if ( !isdefined( weapon ) )
         return;
     if ( !isdefined( in_box ) )
         in_box = 1;
-    maps\mp\zombies\_zm_weapons::include_zombie_weapon( weapon, in_box, collector, weighting_func );
+    if ( isdefined( level.waw_include_zombie_weapon_params ) && level.waw_include_zombie_weapon_params >= 4 )
+    {
+        maps\mp\zombies\_zm_weapons::include_zombie_weapon( weapon, in_box, third, fourth );
+        [[ level.waw_include_zombie_weapon ]]( name, in_box, third, fourth );
+        return;
+    }
+    maps\mp\zombies\_zm_weapons::include_zombie_weapon( weapon, in_box, undefined, third );
     // the map's own registry (its _zombiemode_weapons::include_zombie_weapon,
     // keyed by WaW name) for its box, wall buys and Pack-a-Punch
     if ( isdefined( level.waw_include_zombie_weapon ) )
-        [[ level.waw_include_zombie_weapon ]]( name, in_box, weighting_func );
+        [[ level.waw_include_zombie_weapon ]]( name, in_box, third );
 }
 
 waw_add_zombie_weapon( name, hint, cost, weaponvo, variation_count, ammo_cost )

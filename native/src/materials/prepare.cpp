@@ -34,11 +34,45 @@ namespace w2b::materials
                 return it->second;
             }
 
+    namespace
+    {
+        bool HasSemantic(const WawMaterial& material, std::string_view semantic)
+        {
+            return std::ranges::any_of(material.textures, [&](const WawTexture& t) { return t.semantic == semantic; });
+        }
+
+        // the colour-writing state most of the material's techniques use
+        const WawStateBits* DominantColorState(const WawMaterial& material)
+        {
+            std::map<int, int> uses;
+            for (const int index : material.stateBitsEntry)
+                if (index >= 0 && static_cast<std::size_t>(index) < material.stateBits.size() && material.stateBits[index].colorWriteRgb)
+                    ++uses[index];
+            const auto best = std::ranges::max_element(uses, {}, [](const auto& entry) { return entry.second; });
+            return best == uses.end() ? nullptr : &material.stateBits[best->first];
+        }
+
+        char BlendLetter(const WawStateBits* state)
+        {
+            if (!state)
+                return 'r';
+            if (state->srcBlendRgb != "one" || state->dstBlendRgb != "zero")
+                return 'b';
+            return state->alphaTest.empty() || state->alphaTest == "disabled" ? 'r' : 't';
+        }
+
+    }
+
+    SourceSurface SurfaceOf(const WawMaterial& material)
+    {
+        return {BlendLetter(DominantColorState(material)), HasSemantic(material, "normalMap"), HasSemantic(material, "specularMap")};
+    }
+
     MaterialSelection SelectMaterial(const WawMaterial& input, bool programs, bool layered, Donors& donors)
         {
             const auto& original = input.techniqueSet;
             auto source = SourceTechnique(input);
-            const auto alternatives = LastResort(source);
+            const auto alternatives = LastResort(source, SurfaceOf(input));
             auto alternative = alternatives.begin();
             bool approximated = false;
             std::string firstError;

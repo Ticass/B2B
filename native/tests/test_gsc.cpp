@@ -190,7 +190,7 @@ TEST_CASE("what T6 would not resolve is reported", "[gsc]")
     fs::remove_all(root);
     fs::create_directories(root / "maps");
     const auto write = [&](const char* name, const std::string& text) { w2b::files::WriteText(root / "maps" / name, text); };
-    write("a.gsc", "#include maps\\b;\nmain()\n{\n\tin_b( 1 );\n\tmaps\\b::in_b();\n\tx = ::in_b;\n\tnative( 1 );\n\tself method();\n\t/# nothing(); #/\n}\n");
+    write("a.gsc", "#include maps\\b;\nmain()\n{\n\tin_b( 1 );\n\tmaps\\b::in_b();\n\tx = ::in_b;\n\tnative( 1 );\n\tself method();\n\t/# native( 2 ); #/\n}\n");
     write("b.gsc", "in_b( x )\n{\n}\n");
     port::T6Api api;
     api.builtins["native"] = {1, 2};
@@ -198,6 +198,9 @@ TEST_CASE("what T6 would not resolve is reported", "[gsc]")
     CHECK(port::LinkCheck(root, api).empty());
     write("a.gsc", "main()\n{\n\tin_b();\n\tmaps\\b::gone();\n\tmaps\\c::gone();\n\tmaps\\b::in_b( 1, 2 );\n\tnative();\n\tmethod();\n\tx = ::gone;\n}\nmain()\n{\n}\n");
     CHECK(port::LinkCheck(root, api).size() == 8);
+    // +devmap compiles dev blocks: _load_common.gsc's script_gen_dump block failed to link in game
+    write("a.gsc", "main()\n{\n\t/# nothing(); #/\n}\n");
+    CHECK(port::LinkCheck(root, api).size() == 1);
     CHECK(port::LinkCheck(root, api, {"maps\\b"}).empty());
     fs::remove_all(root);
 }
@@ -295,4 +298,48 @@ TEST_CASE("weapons named to a function that precaches its parameter are precache
     const auto weapons = w2b::gsc::port::PrecachedWeapons(root, "maps/mp/waw");
     fs::remove_all(root);
     CHECK(weapons == std::set<std::string>{"m1911_zm", "ray_gun_zm", "frag_grenade_zm"});
+}
+TEST_CASE("a call's arguments count nested subscripts that close with one ]] token")
+{
+    // T4 reads "]]" as two brackets: _load_common.gsc calls IsSubStr( level.script_gen_dump[signatures[i]], "nowrite" )
+    const auto tokens = Tokenize("IsSubStr( level.dump[signatures[i]], \"nowrite\" );");
+    CHECK(w2b::gsc::port::Argc(tokens, 0) == 2);
+    CHECK(w2b::gsc::port::Argc(Tokenize("f( [[ level.func ]]( a, b ), c );"), 0) == 2);
+    CHECK(w2b::gsc::port::Argc(Tokenize("f();"), 0) == 0);
+
+    auto truncated = Tokenize("f( a[b[i]], c, d );");
+    w2b::gsc::port::TruncateArgs(truncated, 0, 1);
+    CHECK(w2b::gsc::port::Argc(truncated, 0) == 1);
+}
+
+TEST_CASE("weapons passed through a level function pointer to a precaching function are precached weapons")
+{
+    // the port's include_weapon wrapper reaches the map's include_zombie_weapon (BO1 _zombiemode_weapons.gsc:198
+    // PrecacheItem( weapon_name )) through level.waw_include_zombie_weapon
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "w2b_precached_pointer";
+    fs::create_directories(root / "maps/mp/waw");
+    w2b::files::WriteText(root / "maps/mp/waw/_zombiemode_weapons.gsc",
+                          "include_zombie_weapon( weapon_name, in_box )\n{\n    maps\\mp\\waw\\_waw2bo2_compat::waw_precacheitem( weapon_name );\n}\n");
+    w2b::files::WriteText(root / "maps/mp/waw/_waw2bo2_compat.gsc",
+                          "waw_include_weapon( name, in_box )\n{\n    [[ level.waw_include_zombie_weapon ]]( name, in_box );\n}\n"
+                          "waw_precacheitem( name )\n{\n}\n");
+    w2b::files::WriteText(root / "maps/mp/waw/zombie_map.gsc",
+                          "main()\n{\n    level.waw_include_zombie_weapon = maps\\mp\\waw\\_zombiemode_weapons::include_zombie_weapon;\n"
+                          "    level.other = ::main;\n    maps\\mp\\waw\\_waw2bo2_compat::waw_include_weapon( \"cz75_zm\", true );\n"
+                          "    [[ level.other ]]( \"not_a_weapon\" );\n}\n");
+    const auto weapons = w2b::gsc::port::PrecachedWeapons(root, "maps/mp/waw");
+    fs::remove_all(root);
+    CHECK(weapons == std::set<std::string>{"cz75_zm"});
+}
+
+TEST_CASE("level function pointers that BO2's framework sets first are the map's own fields", "[gsc]")
+{
+    auto tokens = Tokenize("init()\n{\n    if ( !IsDefined( level.create_spawner_list_func ) )\n        level.create_spawner_list_func = ::create_spawner_list;\n"
+                           "    [[ level.create_spawner_list_func ]]( zkeys );\n}\n");
+    w2b::gsc::port::SetCompatDir(w2b::extract::ResourceRoot() / "src/waw2bo2/compat");
+    CHECK(port::RenameLevelFields(tokens) == 3);
+    const auto source = Emit(tokens);
+    CHECK(source.find("level.create_spawner_list_func") == std::string::npos);
+    CHECK(source.find("level.waw_create_spawner_list_func = ::create_spawner_list;") != std::string::npos);
 }

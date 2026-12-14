@@ -57,3 +57,17 @@ TEST_CASE("a light that carries diffuseColor keeps its linear colour")
     light["diffuseColor"] = Json::array({0.5, 2.0, 3.0, 1.0});
     CHECK(fixture.Stage(light).at("color") == Json::array({0.5, 2.0, 3.0}));
 }
+
+TEST_CASE("a BO1 light whose specular colour differs from its diffuse one is reported")
+{
+    const Fixture fixture;
+    auto light = Spot();
+    light["index"] = 7;
+    light["diffuseColor"] = Json::array({1.0, 0.5, 0.25, 1.0});
+    light["specularColor"] = Json::array({1.0, 0.5, 0.25, 1.0});
+    w2b::files::WriteText(fixture.root / "source.json", Json{{"lights", Json::array({light})}}.dump());
+    CHECK(w2b::world::StagePrimaryLights(fixture.root / "source.json", fixture.root / "staged.json", true).at("specular_differs").empty());
+    light["specularColor"] = Json::array({0.0, 0.0, 0.0, 1.0});
+    w2b::files::WriteText(fixture.root / "source.json", Json{{"lights", Json::array({light})}}.dump());
+    CHECK(w2b::world::StagePrimaryLights(fixture.root / "source.json", fixture.root / "staged.json", true).at("specular_differs") == Json::array({7}));
+}

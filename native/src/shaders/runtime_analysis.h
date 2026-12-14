@@ -5,6 +5,7 @@
 #include "core/text.h"
 
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -65,6 +66,20 @@ namespace w2b::shaders::runtime
     // names it in a way the analysis does not follow per component
     std::set<char> ReadComponents(const std::string& assembly, const std::string& reg);
     bool WritesComponent(const std::string& assembly, const std::string& reg, char component);
+
+    // Where a vertex program makes a value several outputs carry (BO1 effect programs copy fog
+    // visibility to one varying and fold it into another): the instruction that last writes the
+    // register component one of the outputs copies verbatim, provided no later instruction reads a
+    // source register. Replacing the value there reaches every output.
+    struct ValueRoot
+    {
+        std::string line;   // the instruction as the listing writes it
+        int occurrence = 0; // identical instructions before it
+        std::string reg;
+        char component = 'x';
+    };
+    std::optional<ValueRoot> FindValueRoot(const std::string& assembly, const std::set<std::pair<std::string, char>>& outputs,
+                                           const std::set<std::string>& sources);
 
     // repr((name, row)) or "None"
     std::string RegisterRepr(const Register* reg);

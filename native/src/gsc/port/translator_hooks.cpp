@@ -778,21 +778,31 @@ namespace w2b::gsc::port
         return ListenerCopy{prefix + entry, registrations, code};
     }
 
-    // what a map adds to maps\\_load::main, which BO2's _load replaces: calls of scripts stock WaW does not have
+    // What the framework's _load scripts (gsc_api load_scripts) start that BO2's _load, which replaces them, does not:
+    // calls of scripts the stock game does not have (the map's additions), and of scripts the port runs as the
+    // map's code (preserved_scripts: BO1's _zombiemode_load::main runs maps\_dds::dds_init, and the map's
+    // battlechatter_off -> dds_disable loops over level.dds)
     std::vector<std::string> Translator::LoadHooks()
     {
-        static const std::string LOAD = "maps\\_load";
-        const auto load = sources.Get(LOAD);
+        std::vector<std::string> calls;
+        for (const auto& load : ApiSection("load_scripts")["scripts"])
+            AddLoadHooks(load.get<std::string>(), calls);
+        return calls;
+    }
+
+    void Translator::AddLoadHooks(const std::string& loadScript, std::vector<std::string>& calls)
+    {
+        const auto load = sources.Get(loadScript);
         const Function* fnp = load ? load->Find("main") : nullptr;
         if (!fnp)
-            return {};
-        std::vector<std::string> calls;
+            return;
         for (const auto& ref : References(load->tokens, fnp->bodyOpen, fnp->bodyClose))
         {
             if (!ref.qualifier || ref.pointer || ref.method)
                 continue;
             const auto target = Norm(*ref.qualifier);
-            if (IsCore(target, sources) || sources.stock->Find(target + ".gsc"))
+            const bool mapCode = ApiListHas(ApiSection("preserved_scripts"), target) || !sources.stock->Find(target + ".gsc");
+            if (IsCore(target, sources) || !mapCode)
                 continue;
             const auto script = sources.Get(target);
             const Function* hook = script ? script->Find(Lower(ref.name)) : nullptr;
@@ -805,9 +815,8 @@ namespace w2b::gsc::port
                 continue;
             Want(target);
             calls.push_back(call);
-            report.rewrites["map hook in _load::main " + target + "::" + ref.name + " -> waw_main_post"] += 1;
+            report.rewrites["map hook in " + loadScript + "::main " + target + "::" + ref.name + " -> waw_main_post"] += 1;
         }
-        return calls;
     }
 
     std::vector<std::string> Translator::FrameworkHooks()
@@ -916,10 +925,13 @@ namespace w2b::gsc::port
         }
         tokens[fn.start].text = "waw_main_pre";
         const auto weapons = sources.Get(WEAPONS_FRAMEWORK);
-        if (weapons && weapons->Find("include_zombie_weapon"))
+        if (const auto* include = weapons ? weapons->Find("include_zombie_weapon") : nullptr)
         {
             Want(WEAPONS_FRAMEWORK);
             preCalls.insert(preCalls.begin(), "level.waw_include_zombie_weapon = " + PortedPath(WEAPONS_FRAMEWORK) + "::include_zombie_weapon;");
+            // compat's include_weapon forwards the map's arguments in the map's shape: WaW's ( weapon_name, in_box,
+            // weighting_func ), Black Ops' ( weapon_name, in_box, collector, weighting_func )
+            preCalls.insert(preCalls.begin(), "level.waw_include_zombie_weapon_params = " + std::to_string(include->params.size()) + ";");
         }
         const auto score = sources.Get(SCORE_FRAMEWORK);
         if (score && score->Find("player_add_points"))

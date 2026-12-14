@@ -239,6 +239,38 @@ namespace w2b::shaders::runtime
         return out;
     }
 
+    std::optional<ValueRoot> FindValueRoot(const std::string& assembly, const std::set<std::pair<std::string, char>>& outputs,
+                                           const std::set<std::string>& sources)
+    {
+        static const regex::Regex copy("^mov (o\\d+)\\.([xyzw]), (r\\d+)\\.([xyzw])$");
+        const auto instructions = Instructions(assembly);
+        const auto copied = std::ranges::find_if(instructions, [&](const Instruction& i)
+                                                 {
+                                                     const auto m = copy.FullMatch(i.line);
+                                                     return m && outputs.count({(*m)[1], (*m)[2][0]});
+                                                 });
+        if (copied == instructions.end())
+            return std::nullopt;
+        const auto m = copy.FullMatch(copied->line);
+        ValueRoot root{"", 0, (*m)[3], (*m)[4][0]};
+        auto written = instructions.end();
+        for (auto it = instructions.begin(); it != copied; ++it)
+        {
+            const auto dst = RegisterOperand().FullMatch(it->args[0]);
+            if (dst && (*dst)[1] == root.reg && Translate(dst->Group(2).value_or("xyzw")).find(root.component) != std::string::npos)
+                written = it;
+        }
+        if (written == instructions.end())
+            return std::nullopt;
+        for (auto it = written + 1; it != instructions.end(); ++it)
+            for (std::size_t a = 1; a < it->args.size(); ++a)
+                if (const auto src = RegisterOperand().FullMatch(it->args[a].substr(it->args[a].find_first_not_of("-"))); src && sources.count((*src)[1]))
+                    return std::nullopt;
+        root.line = written->line;
+        root.occurrence = static_cast<int>(std::count_if(instructions.begin(), written, [&](const Instruction& i) { return i.line == written->line; }));
+        return root;
+    }
+
     std::set<std::pair<std::string, char>> TaintedOutputs(const std::string& assembly, const std::set<std::string>& sources)
     {
         std::map<std::string, std::set<char>> taint;

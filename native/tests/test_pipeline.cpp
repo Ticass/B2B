@@ -1,6 +1,8 @@
 // build-mod helpers against expected csv parses and mod zones.
 #include "audio/convert.h"
 #include "core/files.h"
+#include "core/source_game.h"
+#include "extract/cache.h"
 #include "pipeline/hud_menus.h"
 #include "pipeline/impact_table.h"
 #include "pipeline/ingame_menus.h"
@@ -196,6 +198,21 @@ TEST_CASE("weapon numbers read as WaW's atoi/atof", "[pipeline]")
     CHECK_FALSE(weapon.translations.contains("damage"));
 }
 
+TEST_CASE("a Black Ops weapon keeps its clip-relative ammo counts", "[pipeline]")
+{
+    // BO1 counts maxAmmo and startAmmo in clips when ammoCountClipRelative is set (BG_GetMaxAmmo); WaW has no such
+    // key, so reading BO1 weapons with WaW's field table dropped it and T6 read m1911_zm's 10 clips as 10 rounds
+    const auto root = w2b::extract::ResourceRoot();
+    const auto source = w2b::weapons::ReadSchema(root / w2b::source_game::BlackOps().weaponFields);
+    const auto t6 = w2b::weapons::ReadSchema(root / "vendor/OpenAssetToolsT6/src/ObjCommon/Game/T6/Weapon/WeaponFields.h");
+    w2b::weapons::InfoFields fields;
+    fields.fields = {{"clipSize", "8"}, {"maxAmmo", "10"}, {"startAmmo", "4"}, {"ammoCountClipRelative", "1"}};
+    const auto weapon = w2b::weapons::Convert("m1911_zm", fields, source, t6);
+    REQUIRE(weapon.fields.Find("ammoCountClipRelative"));
+    CHECK(*weapon.fields.Find("ammoCountClipRelative") == "1");
+    CHECK(*weapon.fields.Find("maxAmmo") == "10");
+    CHECK_FALSE(weapon.unsupported.contains("ammoCountClipRelative"));
+}
 TEST_CASE("vision values scan as WaW's sscanf", "[pipeline]")
 {
     using w2b::visions::ScanFloats;

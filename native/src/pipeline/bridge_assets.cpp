@@ -91,8 +91,10 @@ namespace w2b::pipeline::bridge
 
         // weapons.stage: compiled weapon fields, animation tracks and models
         Json StageWeaponAssets(std::vector<fs::path> roots, const fs::path& content, const Names& weapons, const Names& scriptModels,
-                               extract::StockWaw* stock)
+                               extract::StockWaw* stock, const fs::path& sourceWeaponFields)
         {
+            if (sourceWeaponFields.empty())
+                throw StepError("WeaponError", "no source game install: the types of its weapon file keys are unknown");
             std::optional<assets::AssetGraph> graph;
             if (stock)
             {
@@ -106,7 +108,7 @@ namespace w2b::pipeline::bridge
                 graph = Expand(roots, stock, requests);
                 roots = graph->roots;
             }
-            auto staged = Reported([&] { return weapons::StageWeapons(roots, content, extract::ResourceRoot(), {weapons.begin(), weapons.end()}); });
+            auto staged = Reported([&] { return weapons::StageWeapons(roots, content, extract::ResourceRoot(), {weapons.begin(), weapons.end()}, sourceWeaponFields); });
             auto& report = staged.report;
             const auto models = report["dependencies"].value("xmodel", Json::array()).get<weapons::Names>();
             report["models"] = Reported([&] { return weapons::StageModels(roots, content, models, staged.worldModels); });
@@ -180,7 +182,8 @@ namespace w2b::pipeline::bridge
     }
 
     std::optional<Json> StageWeapons(BridgeReport& report, std::vector<fs::path>& roots, const fs::path& projectRoot, const Names& weapons,
-                                     const Names& scriptModels, extract::StockWaw* stock, Names& sounds)
+                                     const Names& scriptModels, extract::StockWaw* stock, Names& sounds,
+                                     const fs::path& sourceWeaponFields)
     {
         if (weapons.empty() && scriptModels.empty())
             return std::nullopt;
@@ -188,7 +191,7 @@ namespace w2b::pipeline::bridge
         {
             // the scripts' models only widen the resolved roots (stock WaW
             // dumps); stage_models stages them into the map zone under their WaW names
-            auto weaponReport = StageWeaponAssets(roots, projectRoot / "content_source", weapons, scriptModels, stock);
+            auto weaponReport = StageWeaponAssets(roots, projectRoot / "content_source", weapons, scriptModels, stock, sourceWeaponFields);
             if (weaponReport.contains("resolved_roots"))
                 roots = PathList(weaponReport["resolved_roots"]);
             for (const auto& name : weaponReport["dependencies"].value("sound", Json::array()))

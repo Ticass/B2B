@@ -18,5 +18,5 @@ namespace w2b::weapons
     };
 
     std::vector<WeaponSource> Discover(const std::vector<path>& roots);
-    Plan PlanWeapons(const std::vector<path>& roots, const path& project, const path& base);
+    Plan PlanWeapons(const std::vector<path>& roots, const path& project, const path& base, const path& sourceFields);
 }

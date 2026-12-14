@@ -3,6 +3,7 @@
 
 #include "core/unicode.h"
 
+#include <map>
 #include <set>
 
 namespace w2b::gsc
@@ -109,6 +110,15 @@ namespace w2b::gsc
             }
         }
         throw GscSyntaxError("line " + std::to_string(tokens[i].line) + ": unbalanced " + std::string(open));
+    }
+
+    int BracketDepthChange(const Token& token)
+    {
+        static const std::map<std::string_view, int> changes{{"(", 1}, {"[", 1}, {"{", 1}, {"[[", 2}, {")", -1}, {"]", -1}, {"}", -1}, {"]]", -2}};
+        if (token.kind != Kind::Punct)
+            return 0;
+        const auto found = changes.find(token.text);
+        return found == changes.end() ? 0 : found->second;
     }
 
     Script Parse(const std::string_view source, const std::string& path)

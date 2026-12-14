@@ -25,7 +25,7 @@ namespace w2b::world
             const auto magic = input.One<std::array<char, 8>>();
             static_assert(sizeof(Header) == 20);
             const auto header = input.One<Header>();
-            if (std::string_view(magic.data(), magic.size()) != "W2BSP001" || header.version < 1 || header.version > 6)
+            if (std::string_view(magic.data(), magic.size()) != "W2BSP001" || header.version < 1 || header.version > 7)
                 throw std::runtime_error("invalid W2BSP001 render-world header");
             if (header.vertices > 20'000'000 || header.indices > 60'000'000 || header.surfaces > 2'000'000)
                 throw std::runtime_error("world counts exceed defensive limits");
@@ -73,6 +73,8 @@ namespace w2b::world
                     throw std::runtime_error("static model primary-light index exceeds byte range");
                 model.primaryLight = static_cast<std::uint8_t>(light);
             }
+            if (version >= 7)
+                model.lighting = CompiledModelLighting{input.One<std::array<float, 3>>(), input.One<std::uint32_t>()};
             return model;
         }
 
@@ -146,7 +148,7 @@ namespace w2b::world
         world.surfaces.reserve(header.surfaces);
         for (std::uint32_t i = 0; i < header.surfaces; ++i)
             world.surfaces.push_back(ReadSurface(input, static_cast<int>(i), world.geometry));
-        input.CheckCount(header.models, 60 + 4 * (std::min(header.version, 3u) - 1));
+        input.CheckCount(header.models, 60 + 4 * (std::min(header.version, 3u) - 1) + (header.version >= 7 ? 16 : 0));
         world.staticModels.reserve(header.models);
         for (std::uint32_t i = 0; i < header.models; ++i)
             world.staticModels.push_back(ReadModel(input, header.version));

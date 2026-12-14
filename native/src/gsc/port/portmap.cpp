@@ -64,6 +64,20 @@ namespace w2b::gsc::port
             return read;
         }
 
+        // whether a script the port keeps whole as the map's code assigns level.<field>
+        bool PreservedScriptAssigns(Sources& sources, const std::string& field)
+        {
+            for (const auto& preserved : ApiSection("preserved_scripts"))
+            {
+                if (!preserved.is_string())
+                    continue;
+                const auto script = sources.Get(preserved.get<std::string>());
+                if (script && LevelFieldsAssigned(script->tokens).count(field))
+                    return true;
+            }
+            return false;
+        }
+
         // sources.text = dict(sources.text) (+ parsed / origin copies)
         void OwnText(Sources& sources)
         {
@@ -468,6 +482,13 @@ namespace w2b::gsc::port
                 sourceMembership = true;
                 report.rewrites["source active spawner membership -> shared runtime"] += 1;
             }
+        // BO1's zone manager (maps\_zombiemode_zone_manager::create_spawner_list) fills the list
+        // instead of _zombiemode::main; ported whole, it keeps it current as the map's code
+        if (!sourceMembership && Ok(selectionFunction) && PreservedScriptAssigns(sources, membershipField))
+        {
+            sourceMembership = true;
+            report.rewrites["source active spawner membership kept by a preserved script -> shared runtime"] += 1;
+        }
         const auto& respawnContract = runtime["source_respawn"];
         const auto respawnScript = sources.Get(S(respawnContract["script"]));
         std::optional<std::string> respawnFunction;

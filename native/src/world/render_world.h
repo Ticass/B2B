@@ -38,6 +38,14 @@ namespace w2b::world
         bool shadowCopy = false;
     };
 
+    // A static model's compiled lighting (T5 GfxStaticModelInst), read by BlackOps.exe sub_71E200
+    struct CompiledModelLighting
+    {
+        std::array<float, 3> origin;
+        // the model's whole lighting texel, A8R8G8B8 as sub_70C4D0 packs it; 0 = light from the grid
+        std::uint32_t groundLighting;
+    };
+
     struct WorldStaticModel
     {
         std::string name;
@@ -48,6 +56,7 @@ namespace w2b::world
         float cullDistance = 0;
         std::uint8_t primaryLight = 1;
         std::uint8_t reflectionProbe = 0;
+        std::optional<CompiledModelLighting> lighting; // render worlds from version 7
     };
 
     struct LightRegionHull

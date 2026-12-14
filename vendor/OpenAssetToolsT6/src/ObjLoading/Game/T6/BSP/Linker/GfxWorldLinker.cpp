@@ -657,7 +657,14 @@ namespace BSP
                     }
                     UpdateAABBWithPoint(world, inst.mins, inst.maxs);
                 }
+                // the source's compiled lighting origin when the converter carries it, else the bounds' centre
                 inst.lightingOrigin = CalcMiddleOfAABB(inst.mins, inst.maxs);
+                if (const auto lighting = entry.find("lightingOrigin"); lighting != entry.end())
+                {
+                    inst.lightingOrigin.x = lighting->at(0).get<float>();
+                    inst.lightingOrigin.y = lighting->at(1).get<float>();
+                    inst.lightingOrigin.z = lighting->at(2).get<float>();
+                }
 
                 drawInsts.emplace_back(drawInst);
                 insts.emplace_back(inst);

@@ -6,6 +6,7 @@
 #include "materials/t6_material.h"
 #include "materials/waw_material.h"
 #include "shaders/output.h"
+#include "shaders/techsets.h"
 
 #include <filesystem>
 #include <optional>
@@ -20,6 +21,8 @@ namespace w2b::shaders
     util::Json BindMaterial(const materials::WawMaterial& sourceMaterial, materials::T6Material& outputMaterial, const std::vector<std::filesystem::path>& roots, Output& output,
                           const std::filesystem::path& nativeRoot, const std::optional<std::array<double, 4>>& falloffPlacement = std::nullopt,
                           bool lightShadows = true, bool trailGeometry = false);
+    // the source technique that T6 slot `slot` draws, if the source set has one for it
+    std::optional<int> SourceTechniqueIndex(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, int slot);
     // shaderruntime.apply_source_pass_states: the T6 slots changed
     std::vector<int> ApplySourcePassStates(const materials::WawMaterial& sourceMaterial, materials::T6Material& outputMaterial, const util::Json& runtime);
     // nativeprobes.bind: native probe readers adapted to WaW cube channels;

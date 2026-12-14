@@ -85,15 +85,13 @@ namespace w2b::gsc::port
                 Walk(ast, kid, visit);
         }
 
-        // The key a call names: a builtin's bare name, or the "path::name" of the script function it calls
-        // (unqualified: its own script's, else the one script that defines the name). Empty for [[ pointer ]].
-        std::string CalleeKey(const Script& script, const Node& callee, const std::map<std::string, Function>& functions)
+        // The key a name refers to: a builtin's bare name, or the "path::name" of a script function
+        // (unqualified: its own script's, else the one script that defines the name)
+        std::string FunctionKey(const Script& script, const Node& named, const std::map<std::string, Function>& functions)
         {
-            if (callee.kids.size() || callee.kind != NodeKind::Callee)
-                return {};
-            const auto name = Lower(script.tokens[callee.token].text);
-            if (callee.qualifier)
-                return Lower(script.tokens[callee.qualifier - 1].text) + "::" + name;
+            const auto name = Lower(script.tokens[named.token].text);
+            if (named.qualifier)
+                return Lower(script.tokens[named.qualifier - 1].text) + "::" + name;
             if (functions.contains(script.path + "::" + name))
                 return script.path + "::" + name;
             std::string found;
@@ -105,6 +103,52 @@ namespace w2b::gsc::port
                     found = key;
                 }
             return found.empty() ? name : found;
+        }
+
+        // "level.<field>" when the node reads a level field, else empty
+        std::string LevelField(const Script& script, const Node& node)
+        {
+            if (node.kind != NodeKind::Field || node.kids.size() != 1 || script.ast[node.kids[0]].kind != NodeKind::Level)
+                return {};
+            return Lower(script.tokens[node.token].text);
+        }
+
+        struct Callables
+        {
+            std::map<std::string, Function> functions;
+            // level field -> the one function every "level.<field> = ::function" stores in it; empty when they differ.
+            // The port calls the map's functions through such pointers (level.waw_include_zombie_weapon).
+            std::map<std::string, std::string> levelPointers;
+        };
+
+        std::map<std::string, std::string> LevelPointers(const std::vector<Script>& scripts, const std::map<std::string, Function>& functions)
+        {
+            std::map<std::string, std::string> pointers;
+            for (const auto& script : scripts)
+                Walk(script.ast, script.ast.root, [&](const NodeId id) {
+                    const auto& node = script.ast[id];
+                    if (node.kind != NodeKind::Assign || node.kids.size() != 2 || script.ast[node.kids[1]].kind != NodeKind::FunctionRef)
+                        return;
+                    const auto field = LevelField(script, script.ast[node.kids[0]]);
+                    if (field.empty())
+                        return;
+                    const auto key = FunctionKey(script, script.ast[node.kids[1]], functions);
+                    const auto [it, added] = pointers.emplace(field, key);
+                    if (!added && it->second != key)
+                        it->second.clear();
+                });
+            return pointers;
+        }
+
+        // The key a call names; a "[[ level.<field> ]]" pointer names the function stored in the field. Empty when unknown.
+        std::string CalleeKey(const Script& script, const Node& callee, const Callables& callables)
+        {
+            if (callee.kind != NodeKind::Callee)
+                return {};
+            if (callee.kids.empty())
+                return FunctionKey(script, callee, callables.functions);
+            const auto pointer = callables.levelPointers.find(LevelField(script, script.ast[callee.kids[0]]));
+            return pointer == callables.levelPointers.end() ? std::string() : pointer->second;
         }
 
         std::vector<NodeId> Arguments(const Node& call)
@@ -123,14 +167,14 @@ namespace w2b::gsc::port
         }
 
         template <typename Visit>
-        void ForEachPrecachingCall(const Script& script, const NodeId root, const std::map<std::string, Function>& functions, const Precaching& precaching,
+        void ForEachPrecachingCall(const Script& script, const NodeId root, const Callables& callables, const Precaching& precaching,
                                    const Visit& visit)
         {
             Walk(script.ast, root, [&](const NodeId id) {
                 const auto& node = script.ast[id];
                 if (node.kind != NodeKind::Call)
                     return;
-                const auto* positions = PrecachedPositions(CalleeKey(script, script.ast[node.kids[0]], functions), precaching);
+                const auto* positions = PrecachedPositions(CalleeKey(script, script.ast[node.kids[0]], callables), precaching);
                 if (!positions)
                     return;
                 const auto args = Arguments(node);
@@ -141,14 +185,14 @@ namespace w2b::gsc::port
         }
 
         // functions that pass one of their own parameters to a precaching call, to a fixed point
-        Precaching PrecachingFunctions(const std::map<std::string, Function>& functions)
+        Precaching PrecachingFunctions(const Callables& callables)
         {
             Precaching precaching;
             for (bool grew = true; grew;)
             {
                 grew = false;
-                for (const auto& [key, function] : functions)
-                    ForEachPrecachingCall(*function.script, function.node, functions, precaching, [&](const Node& arg) {
+                for (const auto& [key, function] : callables.functions)
+                    ForEachPrecachingCall(*function.script, function.node, callables, precaching, [&](const Node& arg) {
                         if (arg.kind != NodeKind::Local)
                             return;
                         const auto param = std::ranges::find(function.params, Lower(function.script->tokens[arg.token].text));
@@ -168,11 +212,12 @@ namespace w2b::gsc::port
     std::set<std::string> PrecachedWeapons(const fs::path& root, const fs::path& folder)
     {
         const auto scripts = LoadScripts(root, folder);
-        const auto functions = Functions(scripts);
-        const auto precaching = PrecachingFunctions(functions);
+        Callables callables{Functions(scripts), {}};
+        callables.levelPointers = LevelPointers(scripts, callables.functions);
+        const auto precaching = PrecachingFunctions(callables);
         std::set<std::string> weapons;
         for (const auto& script : scripts)
-            ForEachPrecachingCall(script, script.ast.root, functions, precaching, [&](const Node& arg) {
+            ForEachPrecachingCall(script, script.ast.root, callables, precaching, [&](const Node& arg) {
                 if (arg.kind == NodeKind::String)
                     weapons.insert(Lower(Unquote(script.tokens[arg.token].text)));
             });

@@ -40,4 +40,7 @@ namespace w2b::materials
 
     // t6bridge._choose_waw_material: donor selection and material preparation
     MaterialSelection SelectMaterial(const WawMaterial& input, bool programs, bool layered, Donors& donors);
+
+    // the source material's dominant colour blend and its normal and specular maps
+    SourceSurface SurfaceOf(const WawMaterial& material);
 }

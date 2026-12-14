@@ -143,6 +143,13 @@ namespace w2b::shaders
         const auto data = Json::parse(files::ReadText(path));
         WawTechniqueSet set;
         set.name = data.at("name").get<std::string>();
+        // the slot types came with the lossless dump: an older dump listed BO1's slots in WaW's order
+        if (!data.contains("types"))
+            throw std::runtime_error(files::Utf8(path) + ": technique set has no slot types; redump the source zones");
+        set.types = data.at("types").get<std::vector<std::string>>();
+        if (set.types.size() != data.at("techniques").size())
+            throw std::runtime_error(files::Utf8(path) + ": " + std::to_string(set.types.size()) + " slot types for " +
+                                     std::to_string(data.at("techniques").size()) + " techniques");
         for (const auto& technique : data.at("techniques"))
         {
             if (technique.is_null() || technique.empty())

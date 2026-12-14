@@ -330,6 +330,10 @@ namespace w2b::gsc::port
                                      "global_damage_func_ads"})
                 f[name] = std::string("waw_") + name;
             f["zone_manager_init_func"] = "waw_zone_manager_init_func";
+            // BO2's _zm_zonemgr::init sets it to its own create_spawner_list before the map's
+            // zone manager init, which keeps a defined one: BO2's then reads spawn_locations,
+            // a field the map's zones lack, and "i < undefined" never ends its loop.
+            f["create_spawner_list_func"] = "waw_create_spawner_list_func";
             f["enemy_dog_locations"] = "waw_enemy_dog_locations";
             f["enemy_dog_spawns"] = "waw_enemy_dog_spawns";
             return f;
@@ -744,19 +748,13 @@ namespace w2b::gsc::port
         for (long long j = nameIndex + 1; j < Len(tokens); j++)
         {
             auto& t = At(tokens, j);
-            if (t.kind == Kind::Punct && In(t.text, {"(", "[", "{", "[["}))
-            {
-                depth++;
-                if (depth == 1)
-                    continue;
-            }
-            else if (t.kind == Kind::Punct && In(t.text, {")", "]", "}", "]]"}))
-            {
-                depth--;
-                if (depth == 0)
-                    return;
-            }
-            else if (depth == 1 && t.text == ",")
+            const int change = BracketDepthChange(t);
+            depth += change;
+            if (change > 0 && depth == 1)
+                continue;
+            if (change < 0 && depth <= 0)
+                return;
+            if (change == 0 && depth == 1 && t.text == ",")
                 count++;
             if (depth >= 1 && (keep ? count >= keep : true) && !(keep && count == keep - 1))
                 if (count >= keep)
@@ -777,15 +775,13 @@ namespace w2b::gsc::port
         for (long long j = i; j < Len(tokens); j++)
         {
             const auto& t = At(tokens, j);
-            if (t.kind == Kind::Punct && In(t.text, {"(", "[", "{", "[["}))
-                depth++;
-            else if (t.kind == Kind::Punct && In(t.text, {")", "]", "}", "]]"}))
-            {
-                depth--;
-                if (depth == 0)
-                    return empty ? 0 : count + 1;
-            }
-            else if (depth == 1 && t.text == ",")
+            const int change = BracketDepthChange(t);
+            depth += change;
+            if (change < 0 && depth <= 0)
+                return empty ? 0 : count + 1;
+            if (change != 0)
+                continue;
+            if (depth == 1 && t.text == ",")
                 count++;
             else if (depth >= 1)
                 empty = false;

@@ -6,8 +6,8 @@
 // runtime rebinds passes, and it is written back with sorted keys, so the
 // content hash that names a runtime technique set stays the one it was.
 //
-// WawTechniqueSet is the T4 dumper's waw_techniquesets/<name>.json: the WaW
-// passes whose programs and arguments the runtime translates.
+// WawTechniqueSet is the source dumper's waw_techniquesets/<name>.json (WaW or
+// BO1): the passes whose programs and arguments the runtime translates.
 
 #include "core/text.h"
 
@@ -100,9 +100,11 @@ namespace w2b::shaders
         std::vector<WawPass> passes;
     };
 
+    // a source game's technique set in that game's own slot order, the order its materials' stateBitsEntry uses
     struct WawTechniqueSet
     {
         std::string name;
+        std::vector<std::string> types;                      // each slot's technique type ("lit spot shadow")
         std::vector<std::optional<WawTechnique>> techniques; // nullopt: the slot is empty
     };
 

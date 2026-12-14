@@ -7,6 +7,7 @@
 #include "gsc/tokens.h"
 #include "materials/techsets.h"
 #include "materials/waw_material_json.h"
+#include "oat/t6_code_constants.h"
 #include "runtime.h"
 #include "runtime_analysis.h"
 #include "translate.h"
@@ -24,7 +25,10 @@ namespace w2b::shaders::runtime
     namespace
     {
         // WaW code uniforms whose T6 counterpart has another name (measured pairs)
-        const std::map<std::string, std::string> CODE_UNIFORM_ALIASES{{"baseLightingCoords", "gridLightingCoordsAndVis"}, {"sunSpecular", "sunDiffuse"}};
+        // dlightSpecular: BO1 writes the light's specularColor (BlackOps.exe sub_6C4860, code constant 148), which T6's
+        // GfxLight lacks; StagePrimaryLights reports a map whose lights' specular and diffuse colours differ
+        const std::map<std::string, std::string> CODE_UNIFORM_ALIASES{
+            {"baseLightingCoords", "gridLightingCoordsAndVis"}, {"sunSpecular", "sunDiffuse"}, {"dlightSpecular", "dlightDiffuse"}};
         // WaW code matrices T6 binds only the inverse of
         const std::map<std::string, std::string> AFFINE_INVERSES{{"inverseWorldMatrix", "worldMatrix"}, {"viewMatrix", "inverseViewMatrix"}};
         const std::map<std::string, std::string> NEUTRAL_CODE_UNIFORMS{{"destructibleParms", "float4(0, 0, 0, 0)"}, {"__characterCharredAmount", "float4(0, 0, 0, 0)"}};
@@ -173,6 +177,30 @@ namespace w2b::shaders::runtime
             return out;
         }
 
+        // the uniform registers a program reads: the IR's, and every row of a uniform array it indexes with a0 (BO1's
+        // tree sway reads variantWindSpring[16] as c40[a0.w]), whose row count goes to the translator (relative_rows)
+        std::vector<std::string> ConstantRegisters(const Json& ir, const std::string& assembly, Json& contract)
+        {
+            auto registers = Keys(ir["constants"]);
+            const auto& names = Registers(assembly);
+            for (const auto& base : Keys(ir.value("relative_constants", Json::array())))
+            {
+                const auto* named = names.Find(base);
+                if (!named)
+                    throw ShaderError("relative addressing into an unnamed uniform: " + base);
+                const long long first = std::stoll(base.substr(1));
+                long long rows = 0;
+                for (const Register* row = named; row && row->name == named->name; row = names.Find("c" + std::to_string(first + rows)))
+                {
+                    const auto reg = "c" + std::to_string(first + rows++);
+                    if (std::ranges::find(registers, reg) == registers.end())
+                        registers.push_back(reg);
+                }
+                contract["relative_rows"][base] = rows;
+            }
+            return registers;
+        }
+
         // source pass arguments by register: c<dest+row> for types 5, 6, 7
         std::map<std::string, const WawPassArg*> ConstantArgs(const WawPass& sourcePass)
         {
@@ -192,6 +220,16 @@ namespace w2b::shaders::runtime
             return nullptr;
         }
 
+        constexpr long long VERTEX_CODE_ARG = 3, PIXEL_CODE_ARG = 5;
+
+        // T6 fills the scene buffer (slot 0) whole; other buffer rows hold only what a code argument of the pass copies there
+        bool PassMaintains(const T6Pass& pass, const long long argType, const Field& field, const long long at)
+        {
+            if (field.slot == 0)
+                return true;
+            return std::ranges::any_of(pass.args, [&](const T6PassArg& a) { return a.type == argType && a.buffer == field.slot && a.location <= at && at + 16 <= a.location + a.size; });
+        }
+
         // the first stable argument a new one of these goes before (args after the per-primitive and per-object ones)
         std::size_t StableInsertAt(const T6Pass& pass, const std::function<bool(const T6PassArg&)>& before)
         {
@@ -205,6 +243,14 @@ namespace w2b::shaders::runtime
         {
             pass.args.insert(pass.args.begin() + static_cast<long long>(StableInsertAt(pass, before)), arg);
             pass.stableArgCount++;
+        }
+
+        // the row of its HLSL variable a code-constant register holds: the row the T6 field of that name has it in.
+        // BO1 binds each array element as its own code constant (variantWindSpring[k] is
+        // CONST_SRC_CODE_VARIANT_WIND_SPRING_k, an argument of one row), so the argument's own row is 0 for every element
+        long long CodeRow(const WawPassArg& arg, const long long number, const Register* named)
+        {
+            return named ? named->row : arg.firstRow.value_or(0) + number - arg.dest;
         }
 
         std::optional<std::vector<double>> MaterialLiteral(const materials::WawMaterial& sourceMaterial, const long long hash)
@@ -437,7 +483,7 @@ namespace w2b::shaders::runtime
             const auto named = [](const materials::WawTexture& t) { return t.name && !t.name->empty(); };
             const materials::WawTexture* texture = nullptr;
             for (const auto& t : sourceMaterial.textures)
-                if (!t.image.empty() && (named(t) ? WawHash(*t.name) : t.nameHash ? static_cast<long long>(*t.nameHash) : -1) == hash)
+                if (!t.image.empty() && (t.nameHash ? static_cast<long long>(*t.nameHash) : named(t) ? WawHash(*t.name) : -1) == hash)
                 {
                     texture = &t;
                     break;
@@ -481,12 +527,18 @@ namespace w2b::shaders::runtime
             return values.size() == 4 && values[1] == 1.0 && values[2] == 0.0 && values[3] == 0.0 ? values[0] : 1.0;
         }
 
-        std::optional<std::pair<std::string, char>> FogOutput(const std::string& sourceAssembly, const Json& contract)
+        std::set<std::string> FogSources(const std::string& sourceAssembly)
         {
-            std::set<std::string> fogRegs;
+            std::set<std::string> regs;
             for (const auto& [reg, r] : Registers(sourceAssembly).items)
                 if (r.name == "fogConsts")
-                    fogRegs.insert(reg);
+                    regs.insert(reg);
+            return regs;
+        }
+
+        std::optional<std::pair<std::string, char>> FogOutput(const std::string& sourceAssembly, const Json& contract)
+        {
+            const auto fogRegs = FogSources(sourceAssembly);
             if (fogRegs.empty())
                 return std::nullopt;
             const auto hits = TaintedOutputs(sourceAssembly, fogRegs);
@@ -516,7 +568,116 @@ namespace w2b::shaders::runtime
                 out[Upper(m[0]) + "\x1f" + m[1]] = {std::stoi(m[3]), m[2]};
             return out;
         }
+
+
+        // a code constant argument's value: CONST_SRC_CODE_* index, first row, row count (t6zm MaterialArgumentCodeConst)
+        long long CodeArgValue(const long long index, const long long firstRow, const long long rowCount)
+        {
+            return index | firstRow << 16 | rowCount << 24;
+        }
+
+        const StockCodeLayout& StockLayout(const fs::path& nativeRoot)
+        {
+            static std::mutex lock;
+            static std::map<std::string, StockCodeLayout> cache;
+            const std::lock_guard guard(lock);
+            const auto key = files::Utf8(nativeRoot);
+            if (const auto it = cache.find(key); it != cache.end())
+                return it->second;
+            std::vector<T6TechniqueSet> sets;
+            std::error_code error;
+            for (const auto& entry : fs::directory_iterator(nativeRoot / "techniquesets", error))
+                if (entry.path().extension() == ".json")
+                    sets.push_back(ReadT6TechniqueSet(entry.path()));
+            if (error)
+                throw ShaderError("stock technique sets unreadable: " + files::Utf8(nativeRoot / "techniquesets") + ": " + error.message());
+            return cache.emplace(key, CodeLayoutOf(sets)).first->second;
+        }
+
+        // the pass's argument group (per primitive, per object, stable) the engine refreshes a constant in
+        void InsertArg(T6Pass& pass, const T6PassArg& arg, const oat::CodeUpdate update)
+        {
+            auto at = pass.args.begin() + pass.perPrimArgCount;
+            if (update == oat::CodeUpdate::PerPrimitive)
+                pass.perPrimArgCount++;
+            else if (update == oat::CodeUpdate::PerObject)
+            {
+                at += pass.perObjArgCount;
+                pass.perObjArgCount++;
+            }
+            else
+            {
+                at = pass.args.end();
+                pass.stableArgCount++;
+            }
+            pass.args.insert(at, arg);
+        }
+
+        bool PassWritesRow(const T6Pass& pass, const long long type, const long long buffer, const long long row)
+        {
+            return std::ranges::any_of(pass.args, [&](const T6PassArg& a)
+                                       { return a.type == type && a.buffer == buffer && a.location <= row * 16 && row * 16 < a.location + a.size; });
+        }
+
+        // where the constant goes: where the pass already has it, where stock passes keep it, else a free row
+        std::optional<T6PassArg> CodeConstantPlace(const T6Pass& pass, const StockCodeLayout& layout, const long long type, const long long value)
+        {
+            const auto has = std::ranges::find_if(pass.args, [&](const T6PassArg& a) { return a.type == type && a.value == value; });
+            if (has != pass.args.end())
+                return *has;
+            if (const auto stock = layout.byValue.find({type, value}); stock != layout.byValue.end() &&
+                !PassWritesRow(pass, type, stock->second.buffer, stock->second.location / 16))
+                return stock->second;
+            for (const auto& [where, reach] : layout.extent)
+            {
+                if (where.first != type)
+                    continue;
+                const auto& taken = layout.rows.at(where);
+                for (long long r = 0; r * 16 < reach; ++r)
+                    if (!taken.count(r) && !PassWritesRow(pass, type, where.second, r))
+                        return T6PassArg{where.second, r * 16, 16, type, value};
+            }
+            return std::nullopt;
+        }
+
+        std::optional<Json> AddedCodeConstant(T6Pass& pass, const fs::path& nativeRoot, const long long type, const std::string& name, const long long row)
+        {
+            return runtime::AddedCodeConstant(pass, StockLayout(nativeRoot), type, name, row);
+        }
     } // namespace
+
+    StockCodeLayout CodeLayoutOf(const std::vector<T6TechniqueSet>& stockSets)
+    {
+        StockCodeLayout layout;
+        for (const auto& set : stockSets)
+            for (const auto& slot : set.techniques)
+                if (slot)
+                    for (const auto& pass : slot.technique->passes)
+                        for (const auto& arg : pass.args)
+                        {
+                            if (arg.type != VERTEX_CODE_ARG && arg.type != PIXEL_CODE_ARG)
+                                continue;
+                            layout.byValue.try_emplace({arg.type, arg.value}, arg);
+                            for (long long at = arg.location; at < arg.location + arg.size; at += 16)
+                                layout.rows[{arg.type, arg.buffer}].insert(at / 16);
+                            auto& reach = layout.extent[{arg.type, arg.buffer}];
+                            reach = std::max(reach, arg.location + arg.size);
+                        }
+        return layout;
+    }
+
+    std::optional<Json> AddedCodeConstant(T6Pass& pass, const StockCodeLayout& layout, const long long argType, const std::string& name, const long long row)
+    {
+        const auto constant = oat::FindT6CodeConstant(name);
+        if (!constant || constant->update == oat::CodeUpdate::Ignored || constant->update == oat::CodeUpdate::Custom || row >= constant->rows)
+            return std::nullopt;
+        const auto place = CodeConstantPlace(pass, layout, argType, CodeArgValue(constant->index, row, 1));
+        if (!place)
+            return std::nullopt;
+        if (std::ranges::find(pass.args, *place) == pass.args.end())
+            InsertArg(pass, *place, constant->update);
+        return Json{{"buffer", place->buffer}, {"index", place->location / 16}};
+    }
 
     uint32_t WawHash(const std::string& name)
     {
@@ -606,7 +767,7 @@ namespace w2b::shaders::runtime
         for (const auto& [k, v] : Buffers(ps))
             nativeFields[k] = v;
         const auto sourceArgs = ConstantArgs(sourcePass);
-        for (const auto& reg : Keys(ir["constants"]))
+        for (const auto& reg : ConstantRegisters(ir, sourceAssembly, contract))
         {
             const auto it = sourceArgs.find(reg);
             if (it == sourceArgs.end())
@@ -618,9 +779,16 @@ namespace w2b::shaders::runtime
                 const auto* named = names.Find(reg);
                 if (!named || !nativeFields.count(named->name))
                     throw ShaderError("no native code uniform for " + reg + ": " + RegisterRepr(named));
-                const long long row = arg.firstRow.value_or(0) + std::stoll(reg.substr(1)) - arg.dest;
+                const long long row = CodeRow(arg, std::stoll(reg.substr(1)), named);
                 const auto field = nativeFields[named->name];
-                if (field.slot != 0 || field.offset % 16 || !CoversReads(field.size - 16 * row, ReadComponents(sourceAssembly, reg)))
+                if (field.offset % 16)
+                    if (auto bound = SubRowUniform(nativePass, field, row, ReadComponents(sourceAssembly, reg)))
+                    {
+                        contract["constants"][reg] = std::move(*bound);
+                        continue;
+                    }
+                if (field.offset % 16 || !PassMaintains(nativePass, PIXEL_CODE_ARG, field, field.offset + 16 * row) ||
+                    !CoversReads(field.size - 16 * row, ReadComponents(sourceAssembly, reg)))
                     throw ShaderError("code uniform requires an adapter: " + named->name);
                 contract["constants"][reg] = Json{{"buffer", field.slot}, {"index", field.offset / 16 + row}};
             }
@@ -712,7 +880,7 @@ namespace w2b::shaders::runtime
         const std::optional<int> hdrRow = sqrtHdr ? std::optional<int>(hdr->second.offset / 16) : std::nullopt;
         const bool linearColors = EncodesOwnGamma(sourceAssembly);
         const auto sourceArgs = ConstantArgs(sourcePass);
-        for (const auto& reg : Keys(ir["constants"]))
+        for (const auto& reg : ConstantRegisters(ir, sourceAssembly, contract))
         {
             const auto it = sourceArgs.find(reg);
             if (it == sourceArgs.end())
@@ -776,11 +944,35 @@ namespace w2b::shaders::runtime
             }
             if (!nativeFields.count(name) && CODE_UNIFORM_ALIASES.count(name))
                 name = CODE_UNIFORM_ALIASES.at(name);
+            const long long row = CodeRow(arg, std::stoll(reg.substr(1)), named);
+            if (hasName && !nativeFields.count(name))
+                if (auto added = AddedCodeConstant(nativePass, nativeRoot, PIXEL_CODE_ARG, name, row))
+                {
+                    contract["constants"][reg] = std::move(*added);
+                    AddTo(contract, "added_code_constants", name);
+                    continue;
+                }
             if (!hasName || !nativeFields.count(name))
                 throw ShaderError("no native code uniform for " + reg + ": " + RegisterRepr(named));
-            const long long row = arg.firstRow.value_or(0) + std::stoll(reg.substr(1)) - arg.dest;
             const auto field = nativeFields[name];
-            if (field.slot != 0 || field.offset % 16 || !CoversReads(field.size - 16 * row, ReadComponents(sourceAssembly, reg)))
+            if (field.offset % 16)
+                if (auto bound = SubRowUniform(nativePass, field, row, ReadComponents(sourceAssembly, reg)))
+                {
+                    contract["constants"][reg] = std::move(*bound);
+                    AddConversion(contract, name + ": T6 keeps it inside a row");
+                    continue;
+                }
+            // the donor pass reflects the field but feeds it no argument: give the translated program its own
+            if (field.offset % 16 == 0 && !PassMaintains(nativePass, PIXEL_CODE_ARG, field, field.offset + 16 * row) &&
+                CoversReads(field.size - 16 * row, ReadComponents(sourceAssembly, reg)))
+                if (auto added = AddedCodeConstant(nativePass, nativeRoot, PIXEL_CODE_ARG, name, row))
+                {
+                    contract["constants"][reg] = std::move(*added);
+                    AddTo(contract, "added_code_constants", name);
+                    continue;
+                }
+            if (field.offset % 16 || !PassMaintains(nativePass, PIXEL_CODE_ARG, field, field.offset + 16 * row) ||
+                !CoversReads(field.size - 16 * row, ReadComponents(sourceAssembly, reg)))
                 throw ShaderError("code uniform requires an adapter: " + name);
             const long long index = field.offset / 16 + row;
             if ((name == "fogColor" || name == "sunDiffuse") && sqrtHdr && !linearColors)
@@ -942,8 +1134,10 @@ namespace w2b::shaders::runtime
                         entry["alpha_expr"] = "input.link" + std::to_string(*link) + ".w";
                     }
                 }
-                else if (sname == "attenuationSampler")
+                else if (sname == "attenuationSampler" || sname == "dlightAttenuationSampler")
                 {
+                    // both engines bind the light's own GfxLightDef attenuation image, and the converter stages the
+                    // source light defs (StageLightDefs): the source program samples its own ramp unchanged
                 }
                 else if (page.count(sname))
                 {
@@ -1153,7 +1347,7 @@ namespace w2b::shaders::runtime
                 throw ShaderError("vertex varying adapter required for " + semantic);
             contract["outputs"][reg] = Json{{"semantic", semantic}, {"width", decl[1]}};
         }
-        for (const auto& reg : Keys(ir["constants"]))
+        for (const auto& reg : ConstantRegisters(ir, sourceAssembly, contract))
         {
             const long long number = std::stoll(reg.substr(1));
             const WawPassArg* materialArg = nullptr;
@@ -1185,7 +1379,7 @@ namespace w2b::shaders::runtime
                     arg = &a;
                     break;
                 }
-            const auto rowOf = [&] { return arg->firstRow.value_or(0) + number - arg->dest; };
+            const auto rowOf = [&] { return CodeRow(*arg, number, named); };
             if (arg && sourceName == "gameTime" && sky)
             {
                 const T6PassArg binding{2, 240, 16, 3, 0x01000019};
@@ -1278,6 +1472,13 @@ namespace w2b::shaders::runtime
                 continue;
             }
             const auto name = !fields.count(sourceName) && CODE_UNIFORM_ALIASES.count(sourceName) ? CODE_UNIFORM_ALIASES.at(sourceName) : sourceName;
+            if (arg && named && !fields.count(name))
+                if (auto added = AddedCodeConstant(nativePass, nativeRoot, VERTEX_CODE_ARG, sourceName, rowOf()))
+                {
+                    contract["constants"][reg] = std::move(*added);
+                    AddTo(contract, "added_code_constants", sourceName);
+                    continue;
+                }
             if (!arg || !named || !fields.count(name))
                 throw ShaderError("native vertex uniform absent for " + reg + ": " + RegisterRepr(named));
             const auto row = rowOf();
@@ -1285,13 +1486,15 @@ namespace w2b::shaders::runtime
             const long long at = field.offset + row * 16;
             if (at % 16 || !CoversReads(field.size - row * 16, ReadComponents(sourceAssembly, reg)))
                 throw ShaderError("incompatible vertex uniform " + name);
-            if (field.slot != 0)
+            if (!PassMaintains(nativePass, VERTEX_CODE_ARG, field, at))
             {
-                bool maintained = false;
-                for (const auto& a : nativePass.args)
-                    maintained |= a.type == 3 && a.buffer == field.slot && a.location <= at && at + 16 <= a.location + a.size;
-                if (!maintained)
+                // the donor pass reflects the field but feeds it no argument: give the translated program its own
+                auto added = AddedCodeConstant(nativePass, nativeRoot, VERTEX_CODE_ARG, name, row);
+                if (!added)
                     throw ShaderError("native pass does not maintain vertex uniform " + name);
+                contract["constants"][reg] = std::move(*added);
+                AddTo(contract, "added_code_constants", name);
+                continue;
             }
             contract["constants"][reg] = Json{{"buffer", field.slot}, {"index", at / 16}};
             if (paired && sourceName == "baseLightingCoords" && name == "gridLightingCoordsAndVis" && field.size >= 16)
@@ -1338,50 +1541,102 @@ namespace w2b::shaders::runtime
         return contract;
     }
 
+    namespace
+    {
+        // the program's POSITION input register
+        std::string PositionInput(const Json& contract)
+        {
+            for (const auto& [reg, e] : contract["inputs"].items())
+                if (Upper(e["semantic"].get<std::string>()) == "POSITION0")
+                    return reg;
+            throw ShaderError("vertex fog needs the position input");
+        }
+
+        // HLSL statements setting `target` to the source program's fog visibility from T6's fog rows;
+        // `uses` collects the buffer rows they read
+        std::string FogVisibilityCode(const std::string& target, const Json& contract, const T6Pass& nativePass, const fs::path& nativeRoot, Json& uses)
+        {
+            const auto& fields = Buffers(NativeProgram(nativeRoot, "vs", nativePass));
+            const auto field = [&](const std::string& name, const int row = 0, const int channels = 4)
+            {
+                const auto it = fields.find(name);
+                if (it == fields.end())
+                    throw ShaderError("native fog uniform absent: " + name);
+                if (it->second.offset % 16 || it->second.size < row * 16 + channels * 4)
+                    throw ShaderError("incompatible native fog uniform " + name);
+                const int index = it->second.offset / 16 + row;
+                uses.push_back(Json::array({it->second.slot, index}));
+                return "t6_cb" + std::to_string(it->second.slot) + "[" + std::to_string(index) + "]";
+            };
+            const auto position = PositionInput(contract);
+            const std::string wm[3] = {field("worldMatrix", 0), field("worldMatrix", 1), field("worldMatrix", 2)};
+            const auto fc = field("fogColor"), f = field("fogConsts"), f2 = field("fogConsts2"), sc = field("sunFogColor");
+            const auto sd = field("sunFogDir", 0, 3), sf = field("sunFog", 0, 2);
+            const auto p = "float4(" + position + ".xyz,1)";
+            std::string code = "\n    float3 fog_p = float3(dot(" + p + ", " + wm[0] + "), dot(" + p + ", " + wm[1] + "), dot(" + p + ", " + wm[2] + "));\n" +
+                               "    float fog_dist = length(fog_p);\n" + "    float3 fog_dir = fog_p * rsqrt(dot(fog_p,fog_p));\n" + "    float fog_sun = saturate(dot(" + sd +
+                               ".xyz, fog_dir)*" + sf + ".y+" + sf + ".x);\n" + "    float fog_alpha = lerp(" + fc + ".w, " + sc + ".w, fog_sun);\n" +
+                               "    float fog_height = " + f + ".w*fog_p.z+" + f + ".x;\n" + "    float fog_integral = (fog_height<0 ? exp2(min(fog_height,64)*1.442695) : fog_height+1)-" + f2 +
+                               ".x;\n" + "    float fog_denom = fog_p.z*" + f + ".w;\n" + "    float fog_ratio = abs(fog_denom)<0.0001 ? saturate(" + f2 + ".x) : fog_integral/fog_denom;\n" +
+                               "    float fog_density = fog_ratio*" + f + ".y*fog_dist+" + f + ".z;\n" + "    " + target + " = 1-(1-min(exp2(fog_density),1))*fog_alpha;\n";
+            if (contract.contains("sky_fog_distance"))
+            {
+                std::string sky = "float3(";
+                for (int i = 0; i < 3; i++)
+                    sky += (i ? ", " : "") + std::string("dot(") + position + ".xyz, " + wm[i] + ".xyz)";
+                sky += ")";
+                const auto start = code.find("    float fog_dist");
+                code = "\n    float3 fog_p = normalize(" + sky + ") * " + F(contract["sky_fog_distance"].get<double>()) + ";\n" + code.substr(start);
+            }
+            return code;
+        }
+    }
+
+    std::optional<Json> SubRowUniform(const T6Pass& pass, const Field& field, const long long row, const std::set<char>& reads)
+    {
+        const int first = field.offset % 16 / 4;
+        if (row != 0 || field.offset % 4 || !PassMaintains(pass, PIXEL_CODE_ARG, field, field.offset - field.offset % 16))
+            return std::nullopt;
+        std::string swizzle;
+        for (int k = 0; k < 4; ++k)
+        {
+            const bool read = reads.count("xyzw"[k]) > 0;
+            if (read && (first + k > 3 || k * 4 >= field.size))
+                return std::nullopt;
+            swizzle += "xyzw"[std::min(first + k, 3)];
+        }
+        const int index = field.offset / 16;
+        return Json{{"expr", "t6_cb" + std::to_string(field.slot) + "[" + std::to_string(index) + "]." + swizzle},
+                    {"uses", Json::array({Json::array({field.slot, index})})}};
+    }
+
+    void AddFogHook(Json& contract, const std::string& sourceAssembly, const T6Pass& nativePass, const fs::path& nativeRoot)
+    {
+        const auto sources = FogSources(sourceAssembly);
+        if (sources.empty())
+            return;
+        const auto outputs = TaintedOutputs(sourceAssembly, sources);
+        if (outputs.size() < 2)
+            return;
+        const auto root = FindValueRoot(sourceAssembly, outputs, sources);
+        if (!root)
+            return;
+        Json uses = Json::array();
+        const auto code = FogVisibilityCode(root->reg + "." + root->component, contract, nativePass, nativeRoot, uses);
+        contract["instruction_hooks"].push_back(Json{{"line", root->line}, {"occurrence", root->occurrence}, {"lines", Json::array({"{" + code + "}"})}, {"uses", uses}});
+        contract["fog_root"] = root->reg + "." + root->component;
+    }
+
     std::string NativeFogAdapter(const std::string& hlsl, const std::string& sourceAssembly, const Json& contract, const T6Pass& nativePass, const fs::path& nativeRoot)
     {
+        if (contract.contains("fog_root"))
+            return hlsl;
         const auto found = FogOutput(sourceAssembly, contract);
         if (!found)
             return hlsl;
         const auto& [fogReg, fogComp] = *found;
-        const auto& fields = Buffers(NativeProgram(nativeRoot, "vs", nativePass));
-        const auto field = [&](const std::string& name, const int row = 0, const int channels = 4)
-        {
-            const auto it = fields.find(name);
-            if (it == fields.end())
-                throw std::runtime_error("KeyError: " + gsc::Repr(name));
-            if (it->second.offset % 16 || it->second.size < row * 16 + channels * 4)
-                throw ShaderError("incompatible native fog uniform " + name);
-            return "t6_cb" + std::to_string(it->second.slot) + "[" + std::to_string(it->second.offset / 16 + row) + "]";
-        };
-        std::string position;
-        for (const auto& [reg, e] : contract["inputs"].items())
-            if (Upper(e["semantic"].get<std::string>()) == "POSITION0")
-            {
-                position = reg;
-                break;
-            }
-        if (position.empty())
-            throw std::runtime_error("StopIteration");
-        const std::string wm[3] = {field("worldMatrix", 0), field("worldMatrix", 1), field("worldMatrix", 2)};
-        const auto fc = field("fogColor"), f = field("fogConsts"), f2 = field("fogConsts2"), sc = field("sunFogColor");
-        const auto sd = field("sunFogDir", 0, 3), sf = field("sunFog", 0, 2);
-        const auto p = "float4(" + position + ".xyz,1)";
-        std::string code = "\n    float3 fog_p = float3(dot(" + p + ", " + wm[0] + "), dot(" + p + ", " + wm[1] + "), dot(" + p + ", " + wm[2] + "));\n" +
-                           "    float fog_dist = length(fog_p);\n" + "    float3 fog_dir = fog_p * rsqrt(dot(fog_p,fog_p));\n" + "    float fog_sun = saturate(dot(" + sd +
-                           ".xyz, fog_dir)*" + sf + ".y+" + sf + ".x);\n" + "    float fog_alpha = lerp(" + fc + ".w, " + sc + ".w, fog_sun);\n" +
-                           "    float fog_height = " + f + ".w*fog_p.z+" + f + ".x;\n" + "    float fog_integral = (fog_height<0 ? exp2(min(fog_height,64)*1.442695) : fog_height+1)-" + f2 +
-                           ".x;\n" + "    float fog_denom = fog_p.z*" + f + ".w;\n" + "    float fog_ratio = abs(fog_denom)<0.0001 ? saturate(" + f2 + ".x) : fog_integral/fog_denom;\n" +
-                           "    float fog_density = fog_ratio*" + f + ".y*fog_dist+" + f + ".z;\n" + "    " + fogReg + "." + fogComp + " = 1-(1-min(exp2(fog_density),1))*fog_alpha;\n";
-        if (contract.contains("sky_fog_distance"))
-        {
-            std::string sky = "float3(";
-            for (int i = 0; i < 3; i++)
-                sky += (i ? ", " : "") + std::string("dot(") + position + ".xyz, " + wm[i] + ".xyz)";
-            sky += ")";
-            const auto start = code.find("    float fog_dist");
-            code = "\n    float3 fog_p = normalize(" + sky + ") * " + F(contract["sky_fog_distance"].get<double>()) + ";\n" + code.substr(start);
-        }
+        Json uses = Json::array();
+        const auto code = FogVisibilityCode(fogReg + "." + fogComp, contract, nativePass, nativeRoot, uses);
         std::string out = hlsl;
         const std::string marker = "Output output;";
         const auto replacement = code + "\nOutput output;";

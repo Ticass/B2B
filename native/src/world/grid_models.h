@@ -34,6 +34,8 @@ namespace w2b::world
     // fully on wherever a corner names it.
     void TracePrimaryVisibility(LightGrid& grid, const WorldTracer& tracer, std::span<const LightSource> lights);
 
+    // Each placed model's palette entry and primary light visibility, as BlackOps.exe sub_71E200 sets them: a model with
+    // groundLighting takes it whole; any other samples the grid at its lighting origin. Its primary light stays the compiled one.
     ModelGridSamples SampleModelLighting(const LightGrid& grid, util::Json& placements, const WorldTracer& tracer,
                                         const util::Json& lights, bool compensated);
 }

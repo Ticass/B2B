@@ -98,6 +98,7 @@ namespace w2b::gsc::port
         std::optional<ListenerCopy> ClientFxListener(const std::string& key, const Script& script, const std::string& entry,
                                                      const std::map<std::string, std::string>& effects);
         std::vector<std::string> LoadHooks();
+        void AddLoadHooks(const std::string& loadScript, std::vector<std::string>& calls);
         std::vector<std::string> FrameworkHooks();
         void SplitMain(Script& script);
         std::string StubSource() const;

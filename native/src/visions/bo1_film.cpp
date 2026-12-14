@@ -130,15 +130,6 @@ namespace w2b::visions::bo1
             return std::clamp(v, 0., 1.);
         }
 
-        std::string F(const double v)
-        {
-            return util::FloatRepr(v);
-        }
-
-        std::string F4(const std::array<double, 4>& v)
-        {
-            return "float4(" + F(v[0]) + ", " + F(v[1]) + ", " + F(v[2]) + ", " + F(v[3]) + ")";
-        }
     }
 
     Grade ReadGrade(const util::Json& fields)
@@ -203,33 +194,5 @@ namespace w2b::visions::bo1
             out[c] = darkMid + toLight * (zones[2][c] - darkMid);
         }
         return out;
-    }
-
-    std::vector<std::string> FilmHlsl(const Grade& grade)
-    {
-        const auto& c = grade.curve;
-        const double norm = 1 / Curve(c, CURVE_WHITE);
-        if (!std::isfinite(norm))
-            throw std::runtime_error("BO1 vision S-curve has no finite value at white (r_sCurve* fields)");
-        std::vector<std::string> lines{
-            "float3 film_zone(float3 x, float lum, float bleach, float4 r, float4 g, float4 b)", "{",
-            "    float4 y = float4(lerp(x, 1.0 - lum, bleach), 1.0);", "    return saturate(float3(dot(y, r), dot(y, g), dot(y, b)));", "}", "",
-            "float3 film(float3 s)", "{", "    float3 h = " + F(CURVE_WHITE) + " * s * s;",
-            "    float3 x = saturate(((h * (" + F(c.shoulder) + " * h + " + F(c.linearAngle * c.linearStrength) + ") + " + F(c.toeStrength * c.toeNumerator) +
-                ") / (h * (" + F(c.shoulder) + " * h + " + F(c.linearStrength) + ") + " + F(c.toeStrength * c.toeDenominator) + ") - " +
-                F(c.toeNumerator / c.toeDenominator) + ") * " + F(norm) + ");",
-            "    float lum = dot(x, float3(" + F(FILM_LUMA[0]) + ", " + F(FILM_LUMA[1]) + ", " + F(FILM_LUMA[2]) + "));"};
-        const char* names[] = {"dark", "mid", "light"};
-        for (size_t z = 0; z < 3; z++)
-        {
-            const auto& zone = grade.zones[z];
-            lines.push_back("    float3 " + std::string(names[z]) + " = film_zone(x, lum, " + F(zone.bleach) + ", " + F4(zone.channels[0]) + ", " +
-                            F4(zone.channels[1]) + ", " + F4(zone.channels[2]) + ");");
-        }
-        lines.push_back("    float2 t = saturate(lum * float2(" + F(grade.blend[0]) + ", " + F(grade.blend[2]) + ") + float2(" + F(grade.blend[1]) + ", " +
-                        F(grade.blend[3]) + "));");
-        lines.emplace_back("    return lerp(lerp(dark, mid, t.x), light, t.y);");
-        lines.emplace_back("}");
-        return lines;
     }
 } // namespace w2b::visions::bo1

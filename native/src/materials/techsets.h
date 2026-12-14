@@ -45,4 +45,16 @@ namespace w2b::materials
     Match MatchTechnique(std::string_view source, std::span<const Technique> candidates,
                          const std::set<std::string>& rejected, bool sourcePrograms, bool layeredVertices);
     std::vector<std::string> LastResort(std::string_view name);
+
+    // what a source material's own data says about the surface its programs draw
+    struct SourceSurface
+    {
+        char blend = 'r'; // the layer blend letter of its dominant colour pass: r, b or t
+        bool normalMap = false;
+        bool specularMap = false;
+    };
+
+    // LastResort led by lit donors shaped like the source surface: a source program that
+    // reads tangents (a normal-mapped BO1 char_skin) needs a donor whose vertex stream has them
+    std::vector<std::string> LastResort(std::string_view name, const SourceSurface& surface);
 }

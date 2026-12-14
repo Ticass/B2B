@@ -200,13 +200,38 @@ namespace w2b::world
             return false;
         }
 
+        // a model's palette entry and how much of its primary light reaches it
         struct Sample
         {
             std::size_t color;
-            int visibility, light;
+            int visibility;
         };
 
-        Sample BlendModel(const LightGrid& grid, const util::Json& model, const Columns& columns,
+        std::size_t NextPaletteEntry(const LightGrid& grid, const std::vector<std::uint8_t>& palette)
+        {
+            return (grid.colors.size() + palette.size()) / gridPaletteSize - 1;
+        }
+
+        // BlackOps.exe sub_71E200: a model with groundLighting takes it as every sample of its lighting texel
+        // (A8R8G8B8, sub_70C4D0's layout): the colour bytes are the palette's, alpha the primary light's share.
+        Sample GroundSample(const LightGrid& grid, std::uint32_t texel, std::vector<std::uint8_t>& palette)
+        {
+            const std::array<std::uint8_t, 3> rgb{static_cast<std::uint8_t>(texel >> 16), static_cast<std::uint8_t>(texel >> 8),
+                                                  static_cast<std::uint8_t>(texel)};
+            for (std::size_t sample = 0; sample < gridPaletteSize; sample += rgb.size())
+                palette.insert(palette.end(), rgb.begin(), rgb.end());
+            return {NextPaletteEntry(grid, palette), static_cast<int>(texel >> 24)};
+        }
+
+        // BO1's extrapolation (sub_70E880): the default entry, or the last one when the grid has fewer
+        std::size_t FallbackEntry(const LightGrid& grid, const Columns& columns, const ModelCell& cell)
+        {
+            const std::size_t entry = BelowGrid(grid, columns, cell) ? 0 : 1;
+            return std::min(entry, grid.colors.size() / gridPaletteSize - 1);
+        }
+
+        // BlackOps.exe sub_70F3B0 at the model's lighting origin; `compiled` is the non-sun light it is given
+        Sample BlendModel(const LightGrid& grid, const util::Json& model, int compiled, const Columns& columns,
                           const WorldTracer& tracer, const util::Json& lights, bool compensated,
                           std::vector<std::uint8_t>& palette, std::size_t& outside, std::size_t& unreached)
         {
@@ -218,8 +243,7 @@ namespace w2b::world
             kept.reserve(corners.size());
             const auto dominant = DominantLight(corners, tracer, origin, kept);
             const int sun = static_cast<int>(grid.sun);
-            const auto light = dominant == 255 ? sun :
-                grid.hasLightRegions && dominant != sun ? model.value("primaryLightIndex", 0) : dominant;
+            const auto light = dominant == 255 ? sun : grid.hasLightRegions && dominant != sun ? compiled : dominant;
             double lit = 0, against = 0, total = 0;
             std::array<double, gridPaletteSize> blend{};
             for (const auto corner : kept)
@@ -241,13 +265,12 @@ namespace w2b::world
             if (total == 0)
             {
                 ++unreached;
-                return {BelowGrid(grid, columns, cell) ? 0u : 1u, 255, sun};
+                return {FallbackEntry(grid, columns, cell), 255};
             }
             const double visible = !light ? 0.0 : against == 0 ? (lit != 0 ? 1.0 : 0.0) : lit / (lit + against);
             for (const auto value : blend)
                 palette.push_back(static_cast<std::uint8_t>(std::min(255.0, std::nearbyint(value / total))));
-            return {(grid.colors.size() + palette.size()) / gridPaletteSize - 1,
-                    static_cast<int>(visible * 255.0 + 0.5), light};
+            return {NextPaletteEntry(grid, palette), static_cast<int>(visible * 255.0 + 0.5)};
         }
     }
 
@@ -467,20 +490,23 @@ namespace w2b::world
     {
         const auto columns = LowestPoints(grid);
         std::vector<std::uint8_t> palette;
-        std::size_t count = 0, unreached = 0, outside = 0;
+        std::size_t count = 0, grounded = 0, unreached = 0, outside = 0;
         for (auto& model : placements.at("models"))
         {
             if (!model.contains("lightingOrigin"))
                 continue;
             ++count;
-            const auto sample = BlendModel(grid, model, columns, tracer, lights, compensated, palette, outside, unreached);
-            const auto compiled = model.value("primaryLightIndex", util::Json{});
-            if (compiled != sample.light)
-                model["compiledPrimaryLightIndex"] = compiled;
+            // sub_71E200 draws the model with its compiled primary light: it restores draw instance byte 0x4B after the
+            // lookup, so the lookup's light only decides the visibility
+            const auto compiled = model.value("primaryLightIndex", 0);
+            const auto ground = model.value("groundLighting", std::uint32_t{0});
+            grounded += ground != 0;
+            const auto sample = ground ? GroundSample(grid, ground, palette)
+                                       : BlendModel(grid, model, compiled, columns, tracer, lights, compensated, palette, outside, unreached);
             model["colorsIndex"] = sample.color;
             model["visibility"] = sample.visibility;
-            model["primaryLightIndex"] = sample.light;
         }
-        return {std::move(palette), {{"static_models", count}, {"no_corner_reached", unreached}, {"outside_grid", outside}}};
+        return {std::move(palette),
+                {{"static_models", count}, {"ground_lit", grounded}, {"no_corner_reached", unreached}, {"outside_grid", outside}}};
     }
 }

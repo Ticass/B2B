@@ -177,9 +177,8 @@ namespace w2b::gsc::port
                     const auto id = stack.back();
                     stack.pop_back();
                     const auto& n = ast[id];
-                    // T6 compiles "/# ... #/" out of the scripts it loads
-                    if (n.kind == NodeKind::DevBlock)
-                        continue;
+                    // "/# ... #/" is linked too: B2W's launcher starts maps with +devmap, and T6 then compiles dev blocks
+                    // (console log: "Unresolved external" in _load_common.gsc's script_gen_dump block, then COM_ERROR)
                     stack.insert(stack.end(), n.kids.begin(), n.kids.end());
                     const bool call = n.kind == NodeKind::Call && ast[n.kids[0]].kids.empty();
                     if (!call && n.kind != NodeKind::FunctionRef)

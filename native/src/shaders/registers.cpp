@@ -29,11 +29,15 @@ namespace w2b::shaders
             if (at >= text.size())
                 return ends;
             const char c = text[at];
-            if (c == 'r' || c == 'v' || c == 'c')
+            // a: vs_3_0's address register, written by mova and read inside c<n>[a0.<c>]
+            if (c == 'r' || c == 'v' || c == 'c' || c == 'a')
             {
                 if (const auto end = Digits(text, at + 1); end != std::string_view::npos)
                     ends.push_back(end);
             }
+            // ps_3_0's position register (the pixel's window coordinates)
+            if (text.substr(at, 4) == "vPos")
+                ends.push_back(at + 4);
             if (c == 'o')
             {
                 if (at + 1 < text.size() && text[at + 1] == 'C')
@@ -120,7 +124,7 @@ namespace w2b::shaders
             for (const auto end : Alternatives(text, at))
             {
                 const bool lookahead = end == text.size() || text[end] == '.' || text[end] == '_' || text[end] == ',' || text[end] == ')'
-                                       || util::IsSpace(text[end]);
+                                       || text[end] == '[' || util::IsSpace(text[end]);
                 if (lookahead)
                 {
                     found.emplace_back(text.substr(at, end - at));

@@ -35,6 +35,7 @@ namespace w2b::source_game
         std::string_view soundAssetTypes; // OAT's asset types of its sound aliases and loaded sounds, comma-separated
         std::string_view weaponInfoFont; // the font of the stock zombies weaponinfo menu's clip, stock and weapon name texts
         std::string_view waveletBooks; // the install file holding the wavelet image code books; empty when only the Mod Tools have them
+        std::string_view weaponFields; // OAT's weapon field table of the game, relative to the checkout: the types of its weapon file keys
         VisionFilm visionFilm;
         ProbeMips probeMips;
     };

@@ -8,6 +8,7 @@
 #include "d3d.h"
 #include "materials/techsets.h"
 #include "materials/waw_material_json.h"
+#include "oat/t6_code_constants.h"
 #include "runtime_analysis.h"
 #include "runtime_contracts.h"
 #include "translate.h"
@@ -26,8 +27,6 @@ namespace w2b::shaders
 
     namespace
     {
-        // matching engine technique meanings (T6 slot -> WaW technique)
-        const std::vector<std::pair<int, int>> SLOTS{{0, 0}, {1, 1}, {2, 4}, {3, 5}, {4, 8}, {5, 10}, {6, 12}, {7, 14}, {8, 16}, {13, 18}, {14, 20}};
         const std::set<std::string> SELF_LIT_KINDS{"unlit", "unlit_blend", "unlit_add", "unlit_distfalloff", "unlit_falloff_add", "objective"};
         const std::vector<int> REACHABLE_LIT_SLOTS{4, 5, 6, 7, 8, 13, 14, 15, 16, 17, 18, 19, 24, 25};
         const std::set<int> SHADOWED_LIT_SLOTS{8, 14, 19, 25};
@@ -36,19 +35,6 @@ namespace w2b::shaders
         constexpr int DEBUG_SLOTS_START = 32;
         constexpr int FLOATZ_CODE_TEXTURE = 18, TECHNIQUE_FLAG_FLOATZ = 0x40;
         constexpr double WAW_OUTPUT_SCALE = 0.5;
-
-        int WawSlot(const int slot)
-        {
-            for (const auto& [t6, waw] : SLOTS)
-                if (t6 == slot)
-                    return waw;
-            throw std::out_of_range("slot");
-        }
-
-        bool IsSlot(const int slot)
-        {
-            return std::any_of(SLOTS.begin(), SLOTS.end(), [&](const auto& s) { return s.first == slot; });
-        }
 
         long long I(const Json& v)
         {
@@ -97,25 +83,88 @@ namespace w2b::shaders
 
         using Present = std::function<bool(int)>;
 
-        // source_slot: the WaW technique feeding T6 slot
-        std::optional<int> SourceSlot(const Present& present, const std::string& sourceName, const int slot, const bool sky = false)
+        // T6 slot `slot`'s technique type, empty past T6's table
+        std::string T6Type(const int slot)
         {
-            const int index = WawSlot(slot);
+            const auto names = oat::T6TechniqueTypeNames();
+            return slot >= 0 && slot < static_cast<int>(names.size()) ? names[static_cast<size_t>(slot)] : "";
+        }
+
+        // T6's spot cookie shapes ("lit spot square shadow"), which neither WaW nor BO1 has: their lights draw the
+        // plain spot technique
+        std::string WithoutCookieShape(std::string type)
+        {
+            for (const std::string_view shape : {" square", " round"})
+                if (const auto at = type.find(shape); at != std::string::npos)
+                    return type.erase(at, shape.size());
+            return type;
+        }
+
+        // the source slot of technique type `type`, when one is present there
+        std::optional<int> TypeSlot(const WawTechniqueSet& set, const Present& present, const std::string_view type)
+        {
+            const auto it = std::ranges::find(set.types, type);
+            if (it == set.types.end())
+                return std::nullopt;
+            const auto index = static_cast<int>(it - set.types.begin());
+            return present(index) ? std::optional<int>(index) : std::nullopt;
+        }
+
+        // the source slot of T6 slot `slot`'s own technique type: the engines name their shared types alike
+        std::optional<int> OwnSlot(const WawTechniqueSet& set, const Present& present, const int slot)
+        {
+            const auto type = T6Type(slot);
+            if (type.empty())
+                return std::nullopt;
+            if (const auto own = TypeSlot(set, present, type))
+                return own;
+            return TypeSlot(set, present, WithoutCookieShape(type));
+        }
+
+        Present TechniquePresent(const WawTechniqueSet& set)
+        {
+            return [&set](const int i) { return i >= 0 && i < static_cast<int>(set.techniques.size()) && set.techniques[static_cast<size_t>(i)].has_value(); };
+        }
+
+        // a sky, or a technique kind that draws without lighting
+        bool SelfLitKind(const materials::WawMaterial& material)
+        {
+            const auto parsed = materials::ParseTechnique(material.techniqueSet);
+            return materials::IsSky(material) || (!parsed.lit && SELF_LIT_KINDS.count(parsed.unlit));
+        }
+
+        // A set whose lit technique is its unlit one draws that pass whatever the lighting, so it is also what the
+        // material draws in T6's emissive slot. BO1's wc_unlitdecalblend_multiply names
+        // pimp_technique_unlitdecalblend_e975f8dd for "unlit" and every "lit" technique; wc_l_sm_r0c0 names two.
+        bool DrawsUnlitPassWhenLit(const WawTechniqueSet& set)
+        {
+            const auto present = TechniquePresent(set);
+            const auto unlit = TypeSlot(set, present, "unlit"), lit = TypeSlot(set, present, "lit");
+            return unlit && lit && set.techniques[static_cast<size_t>(*unlit)]->name == set.techniques[static_cast<size_t>(*lit)]->name;
+        }
+
+        bool SelfLit(const materials::WawMaterial& material, const WawTechniqueSet& set)
+        {
+            return SelfLitKind(material) || DrawsUnlitPassWhenLit(set);
+        }
+
+        // the source technique feeding T6 slot `slot`
+        std::optional<int> SourceSlot(const WawTechniqueSet& set, const Present& present, const std::string& sourceName, const int slot, const bool selfLit)
+        {
+            const auto of = [&](const std::string_view type) { return TypeSlot(set, present, type); };
             const bool decal = sourceName.find("projected_decal") != std::string::npos;
             if (decal && slot == 2)
-                for (const int projection : {WawSlot(3), WawSlot(4)})
-                    if (present(projection))
-                        return projection;
-            if (decal && present(WawSlot(3)) && slot == 4 && !present(WawSlot(4)))
-                return WawSlot(3);
-            if (present(index))
-                return index;
-            const auto parsed = materials::ParseTechnique(sourceName);
-            const bool selfLit = sky || sourceName.rfind("mc_sky", 0) == 0 || (!parsed.lit && SELF_LIT_KINDS.count(parsed.unlit));
+                for (const std::string_view projection : {"emissive", "lit"})
+                    if (const auto index = of(projection))
+                        return index;
+            if (decal && slot == 4 && of("emissive") && !of("lit"))
+                return of("emissive");
+            if (const auto own = OwnSlot(set, present, slot))
+                return own;
             if ((slot == 2 || slot == 3) && selfLit)
-                for (const int alias : {4, 8})
-                    if (present(alias))
-                        return alias;
+                for (const std::string_view alias : {"unlit", "lit"})
+                    if (const auto index = of(alias))
+                        return index;
             return std::nullopt;
         }
 
@@ -124,9 +173,9 @@ namespace w2b::shaders
             return [&material](const int i) { return i >= 0 && material.TechniqueState(static_cast<size_t>(i)) != nullptr; };
         }
 
-        const materials::WawStateBits* SourceState(const materials::WawMaterial& sourceMaterial, const std::string& sourceName, const int slot)
+        const materials::WawStateBits* SourceState(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, const int slot, const bool selfLit)
         {
-            const auto index = SourceSlot(StatePresent(sourceMaterial), sourceName, slot, materials::IsSky(sourceMaterial));
+            const auto index = SourceSlot(set, StatePresent(sourceMaterial), sourceMaterial.techniqueSet, slot, selfLit);
             return index ? sourceMaterial.TechniqueState(static_cast<size_t>(*index)) : nullptr;
         }
 
@@ -153,17 +202,18 @@ namespace w2b::shaders
         }
 
         // _output_scale: halving a scene pass's colour (see DISPLAY_SCALE)
-        bool OutputScale(const materials::WawMaterial& sourceMaterial, const std::string& sourceName, const int slot)
+        bool OutputScale(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, const int slot, const bool selfLit)
         {
-            const auto parsed = materials::ParseTechnique(sourceName);
+            const auto parsed = materials::ParseTechnique(sourceMaterial.techniqueSet);
             if (slot < 2 || (parsed.family == materials::Family::other && parsed.unlit == "2d"))
                 return false;
-            return ScalesOutput(SourceState(sourceMaterial, sourceName, slot));
+            return ScalesOutput(SourceState(sourceMaterial, set, slot, selfLit));
         }
 
-        std::vector<std::string> AlphaTestLines(const materials::WawMaterial& sourceMaterial, const std::string& sourceName, const int slot, const std::string& target)
+        std::vector<std::string> AlphaTestLines(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, const int slot, const bool selfLit,
+                                                const std::string& target)
         {
-            const auto rule = Get(SourceState(sourceMaterial, sourceName, slot), &materials::WawStateBits::alphaTest, "disabled");
+            const auto rule = Get(SourceState(sourceMaterial, set, slot, selfLit), &materials::WawStateBits::alphaTest, "disabled");
             const auto a = target + ".w";
             if (rule == "gt0")
                 return {"if (" + a + " <= 0.0) discard;"};
@@ -176,19 +226,18 @@ namespace w2b::shaders
             return {};
         }
 
-        bool AlphaTested(const materials::WawMaterial& sourceMaterial)
+        bool AlphaTested(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, const bool selfLit)
         {
             using S = materials::WawStateBits;
-            const auto* state = SourceState(sourceMaterial, sourceMaterial.techniqueSet, 4);
+            const auto* state = SourceState(sourceMaterial, set, 4, selfLit);
             const auto rule = Get(state, &S::alphaTest, "disabled");
             return (rule == "gt0" || rule == "ge128" || rule == "lt128" || rule == "ge255") && Get(state, &S::blendOpRgb, "disabled") == "disabled";
         }
 
-        const WawTechnique* SourceTechnique(const WawTechniqueSet& original, const std::string& sourceName, const int slot, const bool sky)
+        const WawTechnique* SourceTechnique(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& original, const int slot)
         {
-            const auto& techniques = original.techniques;
-            const auto index = SourceSlot([&](const int i) { return i >= 0 && i < static_cast<int>(techniques.size()) && techniques[i].has_value(); }, sourceName, slot, sky);
-            return index ? &*techniques[static_cast<size_t>(*index)] : nullptr;
+            const auto index = SourceTechniqueIndex(sourceMaterial, original, slot);
+            return index ? &*original.techniques[static_cast<size_t>(*index)] : nullptr;
         }
 
         // a technique in slot `slot`, when the set has one there
@@ -243,6 +292,18 @@ namespace w2b::shaders
                 result["face_on_falloff"] = true;
         }
 
+        // the source state each T6 slot draws with, by slot ({"4": 10}): the material's stateBitsEntry is in the
+        // source game's own slot order
+        Json SourceStates(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, const bool selfLit)
+        {
+            Json states = Json::object();
+            const auto present = StatePresent(sourceMaterial);
+            for (int slot = 0; slot < static_cast<int>(oat::T6TechniqueTypeNames().size()); slot++)
+                if (const auto index = SourceSlot(set, present, sourceMaterial.techniqueSet, slot, selfLit))
+                    states[std::to_string(slot)] = *index;
+            return states;
+        }
+
         Json BindMaterialCore(const materials::WawMaterial& sourceMaterial, materials::T6Material& outputMaterial, const std::vector<fs::path>& roots, Output& output,
                               const fs::path& nativeRoot, const std::optional<std::array<double, 4>>& falloffPlacement, const bool lightShadows,
                               const bool trailGeometry)
@@ -261,9 +322,12 @@ namespace w2b::shaders
             const auto original = ReadWawTechniqueSet(*sourceFile);
             const auto pristine = ReadT6TechniqueSet(nativeFile);
             auto native = pristine;
-            for (const auto& [slot, _] : SLOTS)
+            const bool selfLit = SelfLit(sourceMaterial, original);
+            result["self_lit"] = selfLit;
+            result["source_states"] = SourceStates(sourceMaterial, original, selfLit);
+            for (int slot = 0; slot < std::min<int>(DEBUG_SLOTS_START, static_cast<int>(native.techniques.size())); slot++)
             {
-                const auto* source = SourceTechnique(original, sourceName, slot, materials::IsSky(sourceMaterial));
+                const auto* source = SourceTechnique(sourceMaterial, original, slot);
                 if (!Has(native, slot) || !source || source->passes.empty())
                     continue;
                 auto& target = *native.techniques[static_cast<size_t>(slot)].technique;
@@ -274,7 +338,7 @@ namespace w2b::shaders
                 }
                 const auto& sourcePass = source->passes[0];
                 auto& targetPass = target.passes[0];
-                const bool outputScale = OutputScale(sourceMaterial, sourceName, slot);
+                const bool outputScale = OutputScale(sourceMaterial, original, slot, selfLit);
                 const auto binary = Find(roots, fs::path("shader_bin") / files::FromUtf8("ps_" + sourcePass.pixelShader + ".cso"));
                 if (!binary)
                 {
@@ -293,6 +357,7 @@ namespace w2b::shaders
                         std::tie(vertexAssembly, normalizedDepth) = NormalizeSoftParticleDepth(vertexAssembly, AssemblyOf(*binary));
                         auto vertexBinding = VertexContract(vertexAssembly, sourcePass, targetPass, nativeRoot, true, sourceMaterial,
                                                             pristine.worldVertFormat != 0, trailGeometry);
+                        AddFogHook(vertexBinding, vertexAssembly, targetPass, nativeRoot);
                         if (normalizedDepth)
                             vertexBinding["soft_particle_depth"] = "packed WaW depth to T6 camera depth";
                         AddVertex(vertexBinding, result);
@@ -316,7 +381,7 @@ namespace w2b::shaders
                         if (outputScale)
                             contract["output_rgb_scale"] = WAW_OUTPUT_SCALE;
                         const auto targetReg = TargetRegister(contract);
-                        const auto discard = AlphaTestLines(sourceMaterial, sourceName, slot, targetReg);
+                        const auto discard = AlphaTestLines(sourceMaterial, original, slot, selfLit, targetReg);
                         if (!discard.empty())
                         {
                             contract["epilogue"] = Json{{"lines", discard}, {"uses", Json::array()}};
@@ -371,6 +436,7 @@ namespace w2b::shaders
                         {
                             const auto vertexAssembly = EmbedLiterals(AssemblyOf(*vertexBinary), sourcePass, "vs");
                             auto vertexBinding = VertexContract(vertexAssembly, sourcePass, targetPass, nativeRoot, false, sourceMaterial, false, trailGeometry);
+                            AddFogHook(vertexBinding, vertexAssembly, targetPass, nativeRoot);
                             AddVertex(vertexBinding, result);
                             const auto vertexTranslation = Translate(vertexAssembly, &vertexBinding);
                             const auto vertexHlsl = NativeFogAdapter(vertexTranslation.hlsl, vertexAssembly, vertexBinding, targetPass, nativeRoot);
@@ -505,7 +571,7 @@ namespace w2b::shaders
                 else
                     result["lightmap"] = "waw";
             }
-            if (!result["active"].empty() && AlphaTested(sourceMaterial))
+            if (!result["active"].empty() && AlphaTested(sourceMaterial, original, selfLit))
             {
                 // the donor depth prepass / shadow caster draw the whole quad
                 auto& entries = outputMaterial.stateBitsEntry;
@@ -555,6 +621,11 @@ namespace w2b::shaders
         }
     } // namespace
 
+    std::optional<int> SourceTechniqueIndex(const materials::WawMaterial& sourceMaterial, const WawTechniqueSet& set, const int slot)
+    {
+        return SourceSlot(set, TechniquePresent(set), sourceMaterial.techniqueSet, slot, SelfLit(sourceMaterial, set));
+    }
+
     const std::string& AssemblyOf(const fs::path& path)
     {
         static std::mutex lock;
@@ -592,13 +663,16 @@ namespace w2b::shaders
     {
         auto& entries = outputMaterial.stateBitsEntry;
         auto& states = outputMaterial.stateBits;
-        const auto& name = sourceMaterial.techniqueSet;
-        const auto present = StatePresent(sourceMaterial);
+        // the binder read the source set; without one no slot's source state is known
+        std::map<int, int> sourceStates;
+        const auto known = runtime.value("source_states", Json::object());
+        for (const auto& [slot, index] : known.items())
+            sourceStates[std::stoi(slot)] = static_cast<int>(I(index));
         std::map<int, Json> active;
         for (const auto& a : runtime.value("active", Json::array()))
             active[static_cast<int>(I(a["slot"]))] = a;
         std::set<int> slots;
-        for (const auto& [s, _] : SLOTS)
+        for (const auto& [s, _] : sourceStates)
             slots.insert(s);
         for (const auto& [s, _] : active)
             slots.insert(s);
@@ -625,12 +699,10 @@ namespace w2b::shaders
                     break;
                 source = *base;
             }
-            if (!IsSlot(source))
+            const auto index = sourceStates.find(source);
+            if (index == sourceStates.end())
                 continue;
-            const auto index = SourceSlot(present, name, source, materials::IsSky(sourceMaterial));
-            if (!index)
-                continue;
-            const auto wanted = materials::ToT6(*sourceMaterial.TechniqueState(static_cast<size_t>(*index)));
+            const auto wanted = materials::ToT6(*sourceMaterial.TechniqueState(static_cast<size_t>(index->second)));
             const auto native = states[static_cast<size_t>(entries[slot])];
             const auto additive = [](const materials::T6StateBits& s) { return s.blendOpRgb != "disabled" && s.dstBlendRgb == "one"; };
             if (!active.count(slot) && !(additive(wanted) && !additive(native)))

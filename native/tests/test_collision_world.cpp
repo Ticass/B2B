@@ -1,4 +1,5 @@
 #include "world/grid_models.h"
+#include "world/render_world.h"
 #include "world/collision_plan.h"
 #include "world/collision_records.h"
 #include "world/terrain_ownership.h"
@@ -259,4 +260,79 @@ TEST_CASE("Grid entries take the share of their cell that sees their primary lig
     CHECK(grid.visibility == std::vector<std::uint8_t>{128, 255, 0, 0, 255});
     grid.entries[4].primary = 3;
     CHECK_THROWS(TracePrimaryVisibility(grid, tracer, lights));
+}
+
+TEST_CASE("A version 7 render world carries each static model's compiled lighting")
+{
+    Fixture file;
+    {
+        std::ofstream out(file.path, std::ios::binary);
+        out.write("W2BSP001", 8);
+        for (const std::uint32_t value : {7u, 0u, 0u, 0u, 1u}) // version, vertices, indices, surfaces, static models
+            Write(out, value);
+        for (const auto text : {"zombie_theater", "zombie_theater", ""})
+            String(out, text);
+        String(out, "p_glo_cinder_block");
+        for (const float value : {1.0f, 2.0f, 3.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f}) // origin, axis, scale
+            Write(out, value);
+        Write(out, std::uint32_t{0});  // flags
+        Write(out, 1100.0f);           // cull distance
+        Write(out, std::uint32_t{80}); // primary light
+        for (const float value : {1.5f, 2.5f, 9.0f})
+            Write(out, value);
+        Write(out, std::uint32_t{0x80102030});
+        for (const std::uint32_t value : {1u, 0u, 0u, 0u, 0u}) // one brush model, no layer data, no shadow lights
+            Write(out, value);
+    }
+    const auto world = ReadRenderWorld(file.path, true);
+    REQUIRE(world.staticModels.size() == 1);
+    const auto& model = world.staticModels.front();
+    CHECK(model.primaryLight == 80);
+    REQUIRE(model.lighting);
+    CHECK(model.lighting->origin == std::array<float, 3>{1.5f, 2.5f, 9.0f});
+    CHECK(model.lighting->groundLighting == 0x80102030u);
+}
+
+TEST_CASE("Static models keep their compiled primary light, as BlackOps.exe sub_71E200 draws them")
+{
+    CollisionWorld world;
+    const WorldTracer tracer(world, 0x2001, true);
+    LightGrid grid{};
+    grid.sun = 1;
+    grid.rowAxis = 0;
+    grid.colAxis = 1;
+    grid.colors.assign(2 * gridPaletteSize, 0);
+    std::fill(grid.colors.begin() + gridPaletteSize, grid.colors.end(), std::uint8_t{90});
+    grid.entries = {{1, 1, 0}}; // palette 1, sun
+    grid.points = {{{4096, 4096, 2048}, 0}}; // the world origin
+    w2b::util::Json lights = w2b::util::Json::array();
+    for (int light = 0; light < 8; ++light)
+        lights.push_back({{"type", light == 1 ? 1 : 3}, {"origin", {0, 0, 0}}, {"radius", 100.0}});
+    w2b::util::Json placements{{"models", {
+        {{"name", "grid"}, {"lightingOrigin", {0, 0, 0}}, {"primaryLightIndex", 5}},
+        {{"name", "ground"}, {"lightingOrigin", {0, 0, 0}}, {"primaryLightIndex", 7}, {"groundLighting", 0x80102030u}},
+        {{"name", "unreached"}, {"lightingOrigin", {5000, 5000, 0}}, {"primaryLightIndex", 0}}}}};
+
+    const auto samples = SampleModelLighting(grid, placements, tracer, lights, true);
+
+    const auto& models = placements.at("models");
+    // the grid's sun decides the visibility, the compiled light is drawn
+    CHECK(models[0].at("primaryLightIndex") == 5);
+    CHECK(models[0].at("visibility") == 255);
+    CHECK(models[0].at("colorsIndex") == 2);
+    // groundLighting is the whole texel: colour bytes R 0x10, G 0x20, B 0x30, alpha the visibility
+    CHECK(models[1].at("primaryLightIndex") == 7);
+    CHECK(models[1].at("visibility") == 0x80);
+    CHECK(models[1].at("colorsIndex") == 3);
+    REQUIRE(samples.palette.size() == 2 * gridPaletteSize);
+    CHECK(samples.palette[0] == 90);
+    CHECK(samples.palette[gridPaletteSize] == 0x10);
+    CHECK(samples.palette[gridPaletteSize + 1] == 0x20);
+    CHECK(samples.palette[2 * gridPaletteSize - 1] == 0x30);
+    // no corner reached: the default entry at full visibility, still the compiled (here no) primary light
+    CHECK(models[2].at("primaryLightIndex") == 0);
+    CHECK(models[2].at("visibility") == 255);
+    CHECK(models[2].at("colorsIndex") == 1);
+    CHECK(samples.summary.at("ground_lit") == 1);
+    CHECK(samples.summary.at("no_corner_reached") == 1);
 }

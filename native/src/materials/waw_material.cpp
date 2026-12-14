@@ -1,7 +1,10 @@
 // WaW materials as objects (see waw_material.h).
 #include "materials/waw_material_json.h"
 
+#include <cctype>
+#include <cstdint>
 #include <format>
+#include <string_view>
 
 namespace w2b::materials
 {
@@ -202,6 +205,18 @@ namespace w2b::materials
             out["literal"] = constant.literal;
             return out;
         }
+
+        // the hash the source game's technique arguments name a material constant or texture by: BO1 (T5) lowers
+        // with c | 0x20, as its constant names with '_' show (Reflection_Amount hashes to 211931156 in
+        // mc_sw4_3d_char_skin's arguments); WaW (T4) with tolower
+        std::uint32_t NameHash(const std::string_view game, const std::string& name)
+        {
+            std::uint32_t value = 0;
+            for (const unsigned char c : name)
+                value = (value * 33) ^ (game == "t5" ? (c | 0x20u) : static_cast<unsigned char>(std::tolower(c)));
+            return value;
+        }
+
     } // namespace
 
     const WawStateBits* WawMaterial::TechniqueState(const std::size_t technique) const
@@ -210,6 +225,16 @@ namespace w2b::materials
             return nullptr;
         const auto index = stateBitsEntry[technique];
         return index >= 0 && static_cast<std::size_t>(index) < stateBits.size() ? &stateBits[index] : nullptr;
+    }
+
+    void ResolveNameHashes(WawMaterial& material, const std::string_view game)
+    {
+        for (auto& texture : material.textures)
+            if (texture.name && !texture.nameHash)
+                texture.nameHash = NameHash(game, *texture.name);
+        for (auto& constant : material.constants)
+            if (constant.name && !constant.nameHash)
+                constant.nameHash = NameHash(game, *constant.name);
     }
 
     WawMaterial FromOatJson(const Json& data)
@@ -233,6 +258,7 @@ namespace w2b::materials
             material.textures.push_back(TextureFromJson(texture));
         for (const auto& constant : data.at("constants"))
             material.constants.push_back(ConstantFromJson(constant));
+        ResolveNameHashes(material, data.value("_game", std::string("t4")));
         for (const auto& state : data.at("stateBits"))
             material.stateBits.push_back(StateFromJson(state));
         return material;

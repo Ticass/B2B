@@ -3,6 +3,7 @@
 #include "core/files.h"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 
 namespace w2b::world
@@ -21,6 +22,19 @@ namespace w2b::world
                              exponent > 0 ? 1.0 / exponent : 1e30, 0.0};
             light["dAttenuation"] = radius * radius * 1e4;
             light["roundness"] = 0.5;
+        }
+
+        // a BO1 light whose specular colour is not its diffuse one: T6 binds BO1's dlightSpecular with dlightDiffuse
+        bool SpecularDiffers(const Json& light)
+        {
+            if (!light.contains("specularColor") || !light.contains("diffuseColor"))
+                return false;
+            const auto& specular = light.at("specularColor");
+            const auto& diffuse = light.at("diffuseColor");
+            for (size_t channel = 0; channel < 3; channel++)
+                if (std::abs(specular.at(channel).get<double>() - diffuse.at(channel).get<double>()) > 1e-5)
+                    return true;
+            return false;
         }
 
         bool Enabled(const Json& light, std::string_view key)
@@ -53,7 +67,7 @@ namespace w2b::world
     {
         auto data = Json::parse(files::ReadText(source));
         std::set<std::string> definitions;
-        auto unshadowed = Json::array();
+        auto unshadowed = Json::array(), specularDiffers = Json::array();
         for (auto& light : data.at("lights"))
         {
             auto type = light.at("type").get<int>();
@@ -72,6 +86,8 @@ namespace w2b::world
                     channel = Square(channel);
             if (type > 1)
             {
+                if (SpecularDiffers(light))
+                    specularDiffers.push_back(light.value("index", Json{}));
                 AddLightFields(light);
                 if (!keepShadows && Enabled(light, "canUseShadowMap"))
                 {
@@ -88,6 +104,6 @@ namespace w2b::world
             }
         }
         files::WriteText(destination, util::JsonDumps(data, 1) + "\n");
-        return {{"definitions", definitions}, {"unshadowed", std::move(unshadowed)}};
+        return {{"definitions", definitions}, {"unshadowed", std::move(unshadowed)}, {"specular_differs", std::move(specularDiffers)}};
     }
 }

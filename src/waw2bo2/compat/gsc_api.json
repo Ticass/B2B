@@ -325,8 +325,13 @@
     "maps\\_zombiemode_weapons_sumpf",
     "maps\\_zombiemode_score",
     "maps\\_zombiemode_cymbal_monkey",
-    "maps\\_zombiemode_traps"
+    "maps\\_zombiemode_traps",
+    "maps\\_dds"
   ],
+  "load_scripts": {
+    "doc": "The framework's _load scripts, which BO2's maps\\mp\\zombies\\_load stands in for: WaW's maps\\_load (the level main calls it) and Black Ops' maps\\_zombiemode_load (_zombiemode::main calls it). The calls their main makes into the map's own scripts or into preserved_scripts run in waw_main_post (Translator::LoadHooks): BO1's _zombiemode_load::main runs maps\\_dds::dds_init, and the map's battlechatter_off -> dds_disable loops over level.dds.categories, which spins forever uninitialised.",
+    "scripts": ["maps\\_load", "maps\\_zombiemode_load"]
+  },
   "preserved_template_inits": {
     "doc": "Template map-main lines that set up BO2's counterpart of a WaW framework script the map ports whole (preserved_scripts). The ported script owns the job; the BO2 one would think on the same map entities. Each needs a reason. \"client\": true removes the line from the client main instead; \"script\" names the generated script holding the line when it is not the main (the owned BO2 bootstraps).",
     "maps\\_zombiemode_traps": [

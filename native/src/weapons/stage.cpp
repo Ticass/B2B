@@ -88,9 +88,10 @@ namespace w2b::weapons
         }
     }
 
-    WeaponStage StageWeapons(const std::vector<path>& roots, const path& project, const path& base, const std::vector<std::string>& requested)
+    WeaponStage StageWeapons(const std::vector<path>& roots, const path& project, const path& base, const std::vector<std::string>& requested,
+                             const path& sourceFields)
     {
-        auto plan = PlanWeapons(roots, project, base);
+        auto plan = PlanWeapons(roots, project, base, sourceFields);
         std::map<std::string, std::string> absentAlternates;
         const auto selected = SelectWeapons(plan, requested, absentAlternates);
         auto dependencies = Json::object();

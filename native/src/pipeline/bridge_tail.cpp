@@ -418,6 +418,8 @@ namespace w2b::pipeline
             for (const auto& e : vision.at("errors"))
                 errors.push_back(e);
             const auto overlay = vision.contains("overlay") && vision["overlay"].is_object() ? vision["overlay"] : Json::object();
+            for (const auto& gap : overlay.value("gaps", Json::array()))
+                warnings.push_back("CONTENT_INCOMPLETE vision: " + gap.get<std::string>());
             for (const auto& name : overlay.value("materials", Json::array()))
             {
                 MaterialRecord record;
@@ -485,14 +487,15 @@ namespace w2b::pipeline
                 world::GridRequest gridRequest{gridFile, projectRoot / "BSP/lightgrid.bin", std::nullopt, true};
                 if (fs::exists(modelsFile))
                     gridRequest.models = {modelsFile, lighting.clipSource, files::FromUtf8(base + ".primarylights.json")};
-                content["lighting"] = Timed("Bake static model lighting (WaW grid traces)", [&] { return world::StageGrid(gridRequest); });
+                content["lighting"] = Timed("Bake static model lighting (grid traces)", [&] { return world::StageGrid(gridRequest); });
                 const auto modelLighting = content["lighting"].contains("static_model_lighting") && content["lighting"]["static_model_lighting"].is_object()
                                                ? content["lighting"]["static_model_lighting"] : Json::object();
                 if (Truthy(modelLighting.value("no_corner_reached", Json())))
                     warnings.push_back("STATIC_MODEL_GRID_FALLBACK " + std::to_string(modelLighting["no_corner_reached"].get<long long>()) +
-                                       " static models reach no light grid corner: sun at visibility 255, palette entry 1 (0 below the grid), as WaW sub_71C360");
+                                       " static models reach no light grid corner: palette entry 1 (0 below the grid) at visibility 255 with their "
+                                       "compiled primary light, as BlackOps.exe sub_70E880 and sub_71E200");
                 if (Truthy(modelLighting.value("outside_grid", Json())))
-                    warnings.push_back(std::to_string(modelLighting["outside_grid"].get<long long>()) + " static models lie outside the WaW light grid: lit by palette entry 0");
+                    warnings.push_back(std::to_string(modelLighting["outside_grid"].get<long long>()) + " static models lie outside the light grid: lit by palette entry 0");
                 const auto sunFile = files::FromUtf8(base + ".lighting.json");
                 if (fs::exists(sunFile))
                 {
@@ -534,6 +537,10 @@ namespace w2b::pipeline
                     if (!primary["unshadowed"].empty())
                         warnings.push_back(std::to_string(primary["unshadowed"].size()) +
                                            " primary spot/omni lights drawn without shadow maps (render dump has no shadow geometry: re-extract gfxworld with the v6 T4 dumper)");
+                    if (!primary["specular_differs"].empty())
+                        warnings.push_back(std::to_string(primary["specular_differs"].size()) +
+                                           " BO1 spot/omni lights have a specular colour other than their diffuse one: T6 has no light "
+                                           "specular, so their dynamic-light specular uses the diffuse colour");
                     std::set<std::string> definitions;
                     for (const auto& d : primary["definitions"])
                         definitions.insert(d.get<std::string>());

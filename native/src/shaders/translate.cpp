@@ -1,11 +1,13 @@
 // The WaW shader translator. The tests check it on real shaders.
 #include "translate.h"
 
+#include "core/regex.h"
 #include "d3d.h"
 #include "registers.h"
 
 #include <algorithm>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace w2b::shaders
@@ -188,6 +190,16 @@ namespace w2b::shaders
             std::map<long long, long long> cbSizes;
             Ordered<std::string> regExpr;
             Ordered<std::string> sampleScale, sampleAlpha, sampleTexel;
+            // c<n>[a0.<c>] reads: the run of def literals from c<n> as an indexable array
+            Ordered<std::string> relativeTables, relativeLocals;
+            std::set<long long> relativeBases; // first register of each table a relative read indexes
+
+            // the function a module calls this program by ("entry"); empty: the shader's own main
+            std::string EntryName() const
+            {
+                const Json* name = Section("entry");
+                return name && name->is_string() ? name->get<std::string>() : std::string();
+            }
 
             const Json* Section(const char* name) const
             {
@@ -268,6 +280,8 @@ namespace w2b::shaders
                         }
                         integers.Set(args[0], first);
                     }
+                    else if (op == "dcl" && args.size() == 1 && stage == "ps" && StartsWith(args[0], "vPos"))
+                        inputs.Set("vPos", {"SV_Position", 4});
                     else if (StartsWith(op, "dcl_"))
                     {
                         Register match;
@@ -306,6 +320,9 @@ namespace w2b::shaders
                     else
                     {
                         operations.push_back({op, args, line});
+                        for (const auto& arg : args)
+                            if (const auto base = RelativeBase(arg))
+                                relativeBases.insert(*base);
                         for (auto& reg : FindRegisters(tail))
                             used.insert(std::move(reg));
                         Register dst;
@@ -331,14 +348,36 @@ namespace w2b::shaders
                     throw ShaderError("shader has no output");
             }
 
+            // the rows of uniform array c<base> the binding gives a relative read (relative_rows), 0 when none
+            long long RelativeRows(const long long base) const
+            {
+                const Json* rows = Get(Section("relative_rows"), "c" + std::to_string(base));
+                return IsInt(rows) ? rows->get<long long>() : 0;
+            }
+
+            // the uniform registers read: those named, and every row of a uniform array read relatively
             std::vector<std::string> Constants() const
             {
-                std::vector<std::string> constants;
+                std::set<std::string> registers;
                 for (const auto& reg : used)
                     if (!defs.Has(reg) && StartsWith(reg, "c"))
-                        constants.push_back(reg);
+                        registers.insert(reg);
+                for (const long long base : relativeBases)
+                    for (long long row = 0; row < RelativeRows(base); row++)
+                        registers.insert("c" + std::to_string(base + row));
+                std::vector<std::string> constants(registers.begin(), registers.end());
                 std::sort(constants.begin(), constants.end());
                 return constants;
+            }
+
+            // the relative reads into uniforms rather than def literals: the contract binds each row
+            std::vector<std::string> RelativeUniforms() const
+            {
+                std::vector<std::string> out;
+                for (const long long base : relativeBases)
+                    if (!defs.Has("c" + std::to_string(base)))
+                        out.push_back("c" + std::to_string(base));
+                return out;
             }
 
             Ordered<Interface> Bind(const char* kind, const Ordered<Interface>& declarations)
@@ -389,10 +428,79 @@ namespace w2b::shaders
                 return result;
             }
 
+            // the table a relative read indexes: the def literals c<base>, c<base+1>, ... that D3D9 compilers emit
+            // for literal lookup tables (BO1's particlecloud corner table, c56[a0.w]), or the bound rows of a uniform
+            // array (BO1's tree sway reads variantWindSpring as c40[a0.w])
+            std::string RelativeTable(const long long base)
+            {
+                const auto name = "waw_rel_c" + std::to_string(base);
+                if (relativeTables.Has(name) || relativeLocals.Has(name))
+                    return name;
+                std::vector<std::string> rows;
+                for (long long index = base; defs.Has("c" + std::to_string(index)); ++index)
+                    rows.push_back("c" + std::to_string(index));
+                if (!rows.empty())
+                {
+                    relativeTables.Set(name, "static const float4 " + name + "[" + std::to_string(rows.size()) + "] = { " + Join(rows, ", ") + " };");
+                    return name;
+                }
+                const long long count = RelativeRows(base);
+                if (bound && count == 0)
+                    throw ShaderError("relative addressing into uniform constants: c" + std::to_string(base));
+                for (long long row = 0; row < std::max<long long>(count, 1); row++)
+                    rows.push_back(Source("c" + std::to_string(base + row)));
+                relativeLocals.Set(name, "float4 " + name + "[" + std::to_string(rows.size()) + "] = { " + Join(rows, ", ") + " };");
+                return name;
+            }
+
+            static const regex::Regex& RelativeForm()
+            {
+                static const regex::Regex form("^c(\\d+)\\[a0\\.([xyzw])(?:\\s*\\+\\s*(\\d+))?\\](?:\\.([xyzwrgba]{1,4}))?$");
+                return form;
+            }
+
+            // the first register of the table c<n>[a0.<c> + <m>] reads, n + m
+            static std::optional<long long> RelativeBase(const std::string& token)
+            {
+                const auto match = RelativeForm().Search(StartsWith(token, "-") ? token.substr(1) : token);
+                if (!match)
+                    return std::nullopt;
+                return std::stoll((*match)[1]) + ((*match)[3].empty() ? 0 : std::stoll((*match)[3]));
+            }
+
+            // c<n>[a0.<c>] or c<n>[a0.<c> + <m>], with an optional swizzle
+            std::optional<std::string> RelativeSource(const std::string& token)
+            {
+                const auto match = RelativeForm().Search(token);
+                if (!match)
+                    return std::nullopt;
+                const long long base = std::stoll((*match)[1]) + ((*match)[3].empty() ? 0 : std::stoll((*match)[3]));
+                std::string expr = RelativeTable(base) + "[a0." + (*match)[2] + "]";
+                if (!(*match)[4].empty())
+                {
+                    std::string swz = SwizzleXyzw((*match)[4]);
+                    swz += std::string(4 - swz.size(), swz.back());
+                    expr = "(" + expr + ")." + swz;
+                }
+                return expr;
+            }
+
+            // vs_3_0 mova rounds each written component to the nearest integer
+            static std::string AddressWrite(const std::string& destination, const std::string& source, const std::string& original)
+            {
+                Register dst;
+                if (!MatchRegister(destination, dst) || dst.reg != "a0")
+                    throw ShaderError("invalid address register destination: " + original);
+                const std::string mask = SwizzleXyzw(dst.hasSwizzle ? dst.swizzle : "xyzw");
+                return "{ float4 value = " + source + "; a0." + mask + " = int4(floor(value + 0.5))." + mask + "; }";
+            }
+
             std::string Source(const std::string& token)
             {
                 if (StartsWith(token, "-"))
                     return "(-" + Source(token.substr(1)) + ")";
+                if (const auto relative = RelativeSource(token))
+                    return *relative;
                 if (StartsWith(token, "abs(") && EndsWith(token, ")") && token.size() >= 5)
                     return "abs(" + Source(token.substr(4, token.size() - 5)) + ")";
                 std::string base, swizzle;
@@ -481,16 +589,24 @@ namespace w2b::shaders
             const Json* epilogue = Section("epilogue");
             if (Truthy(epilogue))
                 UseBuffers(Get(epilogue, "uses"));
+            if (const Json* hooks = Section("instruction_hooks"))
+                for (const auto& hook : *hooks)
+                    UseBuffers(Get(&hook, "uses"));
             for (const auto& [slot, count] : cbSizes)
                 resources.push_back("cbuffer WawBuffer" + std::to_string(slot) + " : register(b" + std::to_string(slot) + ") { float4 t6_cb"
                                     + std::to_string(slot) + "[" + std::to_string(count) + "]; };");
+            // a named entry is a function among others in one module: its literals stay local to it
+            const std::string entryName = EntryName();
+            std::vector<std::string> literals;
             for (const auto& [reg, values] : defs.items)
             {
                 std::vector<std::string> text;
                 for (const auto v : values)
                     text.push_back(util::FloatRepr(v));
-                resources.push_back("static const float4 " + reg + " = float4(" + Join(text, ", ") + ");");
+                literals.push_back((entryName.empty() ? "static const float4 " : "const float4 ") + reg + " = float4(" + Join(text, ", ") + ");");
             }
+            if (entryName.empty())
+                resources.insert(resources.end(), literals.begin(), literals.end());
 
             std::vector<std::pair<std::string, std::string>> declared; // (typ|tex|samp) -> reg
             for (const auto& [reg, dim] : samplers.items)
@@ -511,7 +627,7 @@ namespace w2b::shaders
                 if (!(0 <= tex && tex < 128) || !(0 <= samp && samp < 16))
                     throw ShaderError("invalid resource binding " + reg);
                 const std::string typ = dim == "2d" ? "Texture2D" : dim == "cube" ? "TextureCube" : "Texture3D";
-                if (Truthy(entry) && Get(entry, "constant"))
+                if (Truthy(entry) && (Get(entry, "constant") || Get(entry, "fetch")))
                     continue;
                 if (Truthy(entry) && Truthy(Get(entry, "point_load")))
                 {
@@ -553,8 +669,25 @@ namespace w2b::shaders
                 {"pow", 2},  {"lrp", 3},   {"cmp", 3},   {"slt", 2},    {"sge", 2},    {"nrm", 1},    {"dsx", 1},    {"dsy", 1},
                 {"sincos", 1}, {"texld", 2}, {"texldp", 2}, {"texldb", 2}, {"texldl", 2}, {"texldd", 4}};
 
+            // binding "instruction_hooks": [{"line", "occurrence", "lines", "uses"}]: lines placed after that instruction
+            std::map<std::string, int> occurrences;
+            const Json* hooks = Section("instruction_hooks");
+            const auto hookAfter = [&](const std::string& line)
+            {
+                const int occurrence = occurrences[line]++;
+                if (!hooks)
+                    return;
+                for (const auto& hook : *hooks)
+                    if (hook.at("line").get<std::string>() == line && hook.at("occurrence").get<int>() == occurrence)
+                        for (const auto& added : hook.at("lines"))
+                            body.push_back(added.get<std::string>());
+            };
+            const std::string* previous = nullptr;
             for (const auto& [decorated, args, original] : operations)
             {
+                if (previous)
+                    hookAfter(*previous);
+                previous = &original;
                 std::vector<std::string> flags;
                 for (const auto part : util::Split(decorated, "_"))
                     flags.emplace_back(part);
@@ -608,6 +741,11 @@ namespace w2b::shaders
                 if (op == "texkill" && args.size() == 1 && stage == "ps")
                 {
                     body.push_back("clip((" + Source(args[0]) + ").xyz);");
+                    continue;
+                }
+                if (op == "mova" && stage == "vs" && args.size() == 2)
+                {
+                    body.push_back(AddressWrite(args[0], Source(args[1]), original));
                     continue;
                 }
                 const auto arity = arities.find(op);
@@ -667,6 +805,12 @@ namespace w2b::shaders
                         if (stage != "ps")
                             throw ShaderError("vertex texture reads must use explicit LOD");
                         expr = sample + ".Sample(" + state + ", " + uv + ")";
+                    }
+                    if (const Json* fetch = Get(entry, "fetch"))
+                    {
+                        if (*dim != "2d" || op != "texld")
+                            throw ShaderError("a fetch function replaces 2D texld only: " + original);
+                        expr = Str(*fetch) + "(" + uv + ")";
                     }
                     if (pointLoad)
                     {
@@ -753,6 +897,8 @@ namespace w2b::shaders
                     expr = "saturate(" + expr + ")";
                 body.push_back("{ float4 value = " + expr + "; " + reg + "." + mask + " = value." + mask + "; }");
             }
+            if (previous)
+                hookAfter(*previous);
             if (!flow.empty())
                 throw ShaderError("unclosed flow control");
 
@@ -765,6 +911,8 @@ namespace w2b::shaders
             for (const auto& reg : all)
                 if (StartsWith(reg, "r") || StartsWith(reg, "v") || StartsWith(reg, "o"))
                     decls.push_back("float4 " + reg + " = 0;");
+                else if (reg == "a0")
+                    decls.emplace_back("int4 a0 = 0;");
 
             const Json* inputBindings = Section("inputs");
             const auto adapterOf = [&](const std::string& reg) -> std::string
@@ -867,6 +1015,9 @@ namespace w2b::shaders
                 }
                 else
                     init.push_back(reg + " = float4(" + name + Repeat(", 0", 4 - decl.width) + ");");
+                // D3D9's vPos is the pixel's top-left corner, D3D10's SV_Position its centre
+                if (reg == "vPos")
+                    init.push_back("vPos = float4(vPos.xy - 0.5, 0, 0);");
             }
 
             std::vector<std::string> finish;
@@ -890,12 +1041,19 @@ namespace w2b::shaders
                         tail.push_back(Str(line));
 
             std::vector<std::string> text(resources);
-            text.push_back("struct Input { " + inputFields + " };");
-            text.push_back("struct Output { " + Fields(outputs, centroid) + " };");
-            text.emplace_back("Output main(Input input) {");
+            for (const auto& [_, table] : relativeTables.items)
+                text.push_back(table);
+            const std::string input = entryName.empty() ? "Input" : entryName + "_Input", output = entryName.empty() ? "Output" : entryName + "_Output";
+            text.push_back("struct " + input + " { " + inputFields + " };");
+            text.push_back("struct " + output + " { " + Fields(outputs, centroid) + " };");
+            text.push_back(output + " " + (entryName.empty() ? std::string("main") : entryName) + "(" + input + " input) {");
+            if (!entryName.empty())
+                text.insert(text.end(), literals.begin(), literals.end());
+            for (const auto& [_, table] : relativeLocals.items)
+                text.push_back(table);
             for (const auto* part : {&decls, &init, &body, &tail})
                 text.insert(text.end(), part->begin(), part->end());
-            text.emplace_back("Output output;");
+            text.push_back(output + " output;");
             text.insert(text.end(), finish.begin(), finish.end());
             text.emplace_back("return output;");
             text.emplace_back("}");
@@ -916,6 +1074,7 @@ namespace w2b::shaders
             report["inputs"] = in;
             report["outputs"] = out;
             report["constants"] = constants;
+            report["relative_constants"] = RelativeUniforms();
             report["samplers"] = sam;
             report["binding_status"] = bound ? "explicit_contract" : "requires_t6_bindings";
             report["partial_precision"] = "promoted_to_float32";

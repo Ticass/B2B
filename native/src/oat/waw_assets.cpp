@@ -118,12 +118,15 @@ namespace w2b::oat
             return material;
         }
 
-        template<typename AssetMaterial, typename Dumper> std::optional<materials::WawMaterial> ReadAs(LoadedZone& loaded, const std::string& name)
+        template<typename AssetMaterial, typename Dumper>
+        std::optional<materials::WawMaterial> ReadAs(LoadedZone& loaded, const std::string& name, const std::string_view game)
         {
             const auto* asset = loaded.Get().m_pools.GetAsset<AssetMaterial>(name);
             if (!asset || asset->IsReference())
                 return std::nullopt;
-            return Material(Dumper::Create(loaded.ReadingContext(), *asset->Asset()));
+            auto material = Material(Dumper::Create(loaded.ReadingContext(), *asset->Asset()));
+            materials::ResolveNameHashes(material, game);
+            return material;
         }
 
         template<typename AssetMaterial> std::vector<std::string> NamesAs(const LoadedZone& loaded)
@@ -149,9 +152,9 @@ namespace w2b::oat
         switch (loaded.Get().m_game_id)
         {
         case GameId::T4:
-            return ReadAs<T4::AssetMaterial, material::JsonDumperT4>(loaded, name);
+            return ReadAs<T4::AssetMaterial, material::JsonDumperT4>(loaded, name, "t4");
         case GameId::T5:
-            return ReadAs<T5::AssetMaterial, material::JsonDumperT5>(loaded, name);
+            return ReadAs<T5::AssetMaterial, material::JsonDumperT5>(loaded, name, "t5");
         default:
             UnsupportedGame(zone);
         }
