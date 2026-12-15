@@ -16,6 +16,8 @@ namespace w2b::pipeline
     namespace fs = std::filesystem;
 
     std::string BuildModZone(const fs::path& templateZone, std::vector<std::string>& dropped);
+    // the extra lines the zone text does not list yet, under their comment; empty when it lists them all
+    std::string MissingZoneLines(const std::string& zoneText, const std::vector<std::string>& extraLines);
     std::string OpenModIpakFirst(const std::string& zoneText, const std::vector<std::string>& extraLines);
     std::string PruneTemplateWeapons(const std::string& zone, const fs::path& project, const fs::path& bo2, std::vector<std::string>& dropped);
     std::set<std::string> UnavailableWeapons(const std::vector<std::string>& unavailable);

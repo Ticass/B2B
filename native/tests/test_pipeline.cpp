@@ -176,6 +176,10 @@ TEST_CASE("mod ipak range opens after the header", "[pipeline]")
 {
     CHECK(OpenModIpakFirst(">game,T6\n// c\nweapon,a\n", {">ipak,pack"}) == ">game,T6\n// c\n>level.ipak_read,pack\n>ipak,pack\nweapon,a\n");
     CHECK(OpenModIpakFirst("x\n", {}) == "x\n");
+    // a template line is not listed twice; an extra line the template lacks is
+    CHECK(MissingZoneLines("xanim,ai_zombie_barricade_enter_m_v1\n", {"xanim,ai_zombie_barricade_enter_m_v1", "xanim,ai_zombie_barricade_enter_run_r"}) ==
+          "// waw2bo2: assets the converted map needs from the mod tools' raw folder\nxanim,ai_zombie_barricade_enter_run_r\n");
+    CHECK(MissingZoneLines("xanim,a\n", {"xanim,a"}).empty());
 }
 
 TEST_CASE("native tree animations skip groups and comments", "[pipeline]")

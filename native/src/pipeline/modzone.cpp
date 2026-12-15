@@ -172,6 +172,20 @@ namespace w2b::pipeline
         return Join(out, "\n") + "\n";
     }
 
+    std::string MissingZoneLines(const std::string& zoneText, const std::vector<std::string>& extraLines)
+    {
+        std::set<std::string, std::less<>> listed;
+        for (const auto& line : Lines(zoneText))
+            listed.insert(Strip(line));
+        std::string added;
+        for (const auto& line : extraLines)
+            if (!listed.contains(Strip(line)))
+                added += line + "\n";
+        if (added.empty())
+            return added;
+        return "// waw2bo2: assets the converted map needs from the mod tools' raw folder\n" + added;
+    }
+
     std::string OpenModIpakFirst(const std::string& zoneText, const std::vector<std::string>& extraLines)
     {
         std::optional<std::string> pack;
@@ -590,12 +604,7 @@ namespace w2b::pipeline
             for (const auto& m : models)
                 zoneText += "xmodel," + m + "\n";
         }
-        if (!extraLines.empty())
-        {
-            zoneText += "// waw2bo2: assets the converted map needs from the mod tools' raw folder\n";
-            for (const auto& l : extraLines)
-                zoneText += l + "\n";
-        }
+        zoneText += MissingZoneLines(zoneText, extraLines);
         files::WriteText(work / "added_dependencies.txt", Join(closure, "\n") + "\n");
         const auto linker = linkerIn ? Resolve(*linkerIn) : bo2 / "bin" / "Linker.exe";
         std::vector<std::string> unavailable;

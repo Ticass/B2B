@@ -584,8 +584,14 @@ namespace w2b::pipeline
             const auto movement = report_.Script("actor_movement", Json::object());
             if (Truthy(movement))
             {
+                // every animation the actor's states name ships with its tree: the template zone carries only the
+                // ones its own map plays, and animscripted on a state whose animation is absent leaves the actor in
+                // place (a side barricade_enter at a window)
                 const auto tree = movement["tree"].get<std::string>();
-                AppendZone(projectRoot_, "rawfile,animtrees/" + tree + ".atr\nrawfile,animstatedefs/" + tree + ".asd\n");
+                std::string lines = "rawfile,animtrees/" + tree + ".atr\nrawfile,animstatedefs/" + tree + ".asd\n";
+                for (const auto& name : NativeTreeXanims(mod::Read(projectRoot_ / "animtrees" / files::FromUtf8(tree + ".atr"))))
+                    lines += "xanim," + name + "\n";
+                AppendZone(projectRoot_, lines);
             }
             // native T6 trees of non-human source actors (WaW dogs on the T6 dog AI)
             const auto nativeTrees = report_.Script("native_actor_trees", Json::object());
