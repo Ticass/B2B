@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/source_game.h"
 #include "core/text.h"
 
 #include <filesystem>
@@ -18,6 +19,7 @@ namespace w2b::world
         };
         std::optional<Models> models;
         bool compensated = true;
+        source_game::ModelLightingLookup lookup{source_game::ModelCornerTrace::MarkedCornersTwice, source_game::SpotLightReach::Radius};
     };
 
     // Fits the static models' palettes beside the grid's into T6's 16-bit index; returns how many were shared.

@@ -2,6 +2,7 @@
 // Program contracts: how a translated WaW program reads
 // its inputs, constants and textures from a native T6 pass.
 
+#include "core/source_game.h"
 #include "core/text.h"
 #include "materials/t6_material.h"
 #include "materials/waw_material.h"
@@ -10,6 +11,7 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <set>
@@ -26,7 +28,8 @@ namespace w2b::shaders::runtime
     Json PixelContract(const std::string& sourceAssembly, const WawPass& sourcePass, const T6Pass& nativePass, const fs::path& nativeRoot, const materials::WawMaterial& sourceMaterial);
     Json PairedPixelContract(const std::string& sourceAssembly, const WawPass& sourcePass, T6Pass& nativePass, const fs::path& nativeRoot, const Json& linked,
                              const std::optional<std::string>& visibility, const materials::WawMaterial& sourceMaterial,
-                             const std::optional<std::array<double, 4>>& falloffPlacement, materials::T6Material* outputMaterial);
+                             const std::optional<std::array<double, 4>>& falloffPlacement, const std::vector<std::array<double, 4>>& blackOpsLightAttenuations,
+                             source_game::ProgramReads programReads, materials::T6Material* outputMaterial);
     Json VertexContract(const std::string& sourceAssembly, const WawPass& sourcePass, T6Pass& nativePass, const fs::path& nativeRoot, bool paired,
                         const materials::WawMaterial& sourceMaterial, bool layered, bool trailGeometry);
     // (assembly, adapted pass)
@@ -55,6 +58,30 @@ namespace w2b::shaders::runtime
         std::map<std::pair<long long, long long>, long long> extent;        // (arg type, buffer) -> bytes stock passes reach
     };
     StockCodeLayout CodeLayoutOf(const std::vector<T6TechniqueSet>& stockSets);
+
+    // A T6 light code constant row as HLSL ("t6_cb0[3]") and its use ([buffer, row])
+    struct LightCodeRow
+    {
+        std::string expr;
+        Json use;
+    };
+    using LightRowResolver = std::function<LightCodeRow(const std::string& field)>;
+
+    // the HLSL table a BO1 program's lightAttenuation reads (world::BlackOpsLightAttenuations rows)
+    inline constexpr std::string_view BLACK_OPS_ATTENUATION_TABLE = "waw_bo1_light_attenuation";
+
+    // A BO1 light constant as BlackOps.exe sub_740020 sets it, rebuilt from the T6 rows t6zm sub_784740 fills for a
+    // light world::StagePrimaryLights staged ({"expr", "uses"}); nothing for a constant both setters fill alike.
+    // `spot`: the program draws a spot light.
+    std::optional<Json> BlackOpsLightConstant(const std::string& name, bool spot, const LightRowResolver& rows,
+                                              const std::vector<std::array<double, 4>>& attenuations);
+
+    // How a translated program's modelLightingSampler scales T6's model-lighting volume ({"rgb_scale", "uses"}). T6
+    // stores the light grid palette bytes unchanged (t6zm sub_7540E0 decodes 32 (b/255)^2 and the texel encodes it
+    // back), so a source texel is sqrt(8) times T6's. A program that applies hdrControl0 itself before its own sqrt
+    // (BO1's: mul_sat r0.xyz, r0, hdrControl0.x) reads that alone; a WaW program has no exposure of its own, so T6's
+    // (the hdrControl0 row `hdrRow`) is folded in.
+    Json ModelLightingScale(bool appliesOwnExposure, int hdrRow);
 
     // A source code constant the native programs do not declare, bound to the T6 code constant of the same
     // engine name (OAT's T5 and T6 code constant tables name both): the pass gains its argument where stock

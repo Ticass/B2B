@@ -97,4 +97,16 @@ namespace w2b::materials
                 donors[technique] = choice.best->filename;
         return donors;
     }
+
+    util::Json IndexUsableDonors(const files::fs::path& stockMaterials, const std::optional<files::fs::path>& techsetRoot)
+    {
+        auto donors = IndexDonors(stockMaterials);
+        if (!techsetRoot)
+            return donors;
+        auto usable = util::Json::object();
+        for (const auto& [techset, donor] : donors.items())
+            if (files::fs::is_regular_file(*techsetRoot / "techniquesets" / files::FromUtf8(techset + ".json")))
+                usable[techset] = donor;
+        return usable;
+    }
 }

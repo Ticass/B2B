@@ -1,3 +1,4 @@
+#include "core/source_game.h"
 #include "world/grid_models.h"
 #include "world/render_world.h"
 #include "world/collision_plan.h"
@@ -15,6 +16,9 @@
 namespace
 {
     using namespace w2b::world;
+    using w2b::source_game::ModelLightingLookup;
+    const ModelLightingLookup BlackOpsLookup = w2b::source_game::BlackOps().modelLookup;
+    const ModelLightingLookup WorldAtWarLookup = w2b::source_game::WorldAtWar().modelLookup;
 
     class Fixture
     {
@@ -313,7 +317,7 @@ TEST_CASE("Static models keep their compiled primary light, as BlackOps.exe sub_
         {{"name", "ground"}, {"lightingOrigin", {0, 0, 0}}, {"primaryLightIndex", 7}, {"groundLighting", 0x80102030u}},
         {{"name", "unreached"}, {"lightingOrigin", {5000, 5000, 0}}, {"primaryLightIndex", 0}}}}};
 
-    const auto samples = SampleModelLighting(grid, placements, tracer, lights, true);
+    const auto samples = SampleModelLighting(grid, placements, tracer, BlackOpsLookup, lights, true);
 
     const auto& models = placements.at("models");
     // the grid's sun decides the visibility, the compiled light is drawn
@@ -335,4 +339,107 @@ TEST_CASE("Static models keep their compiled primary light, as BlackOps.exe sub_
     CHECK(models[2].at("colorsIndex") == 1);
     CHECK(samples.summary.at("ground_lit") == 1);
     CHECK(samples.summary.at("no_corner_reached") == 1);
+}
+
+TEST_CASE("A model whose corners are all hidden blends them in BO1 and falls back in WaW")
+{
+    // walls on both sides of the model hide all 8 corners of its cell
+    CollisionWorld world;
+    world.brushes.push_back(Box({8, -1000, -1000}, {10, 1000, 1000}));
+    world.brushes.push_back(Box({22, -1000, -1000}, {24, 1000, 1000}));
+    const WorldTracer tracer(world, 0x2001, true);
+    LightGrid grid{};
+    grid.sun = 1;
+    grid.rowAxis = 0;
+    grid.colAxis = 1;
+    grid.colors.assign(2 * gridPaletteSize, 40);
+    std::fill(grid.colors.begin() + gridPaletteSize, grid.colors.end(), std::uint8_t{90});
+    grid.entries = {{0, 1, 0xFF}}; // palette 0, the sun, every corner marked for tracing
+    for (const int x : {4096, 4097})
+        for (const int y : {4096, 4097})
+            for (const int z : {2048, 2049})
+                grid.points[{x, y, z}] = 0;
+    w2b::util::Json lights = w2b::util::Json::array({{{"type", 0}}, {{"type", 1}}});
+    const auto sample = [&](const ModelLightingLookup& lookup)
+    {
+        w2b::util::Json placements{{"models", {{{"lightingOrigin", {16, 16, 32}}, {"primaryLightIndex", 0}}}}};
+        auto samples = SampleModelLighting(grid, placements, tracer, lookup, lights, true);
+        return std::pair{placements.at("models")[0], std::move(samples)};
+    };
+
+    // BlackOps.exe sub_70F3B0 blends the corners sub_70EE50 kept, hidden or not
+    const auto [bo1, bo1Samples] = sample(BlackOpsLookup);
+    CHECK(bo1.at("colorsIndex") == 2);
+    CHECK(bo1.at("visibility") == 255);
+    REQUIRE(bo1Samples.palette.size() == gridPaletteSize);
+    CHECK(bo1Samples.palette[0] == 40);
+    CHECK(bo1Samples.summary.at("no_corner_reached") == 0);
+    // t4sp sub_71D440 traces each kept corner again: none is reached, so the default entry
+    const auto [waw, wawSamples] = sample(WorldAtWarLookup);
+    CHECK(waw.at("colorsIndex") == 1);
+    CHECK(wawSamples.palette.empty());
+    CHECK(wawSamples.summary.at("no_corner_reached") == 1);
+}
+
+namespace
+{
+    // the visibility of a model at (80, 16, 32), in the middle of its cell: the four lower corners (real height 0) lit by
+    // primary light 2, the four upper ones (real height 64) by none, so only the upper ones can count against light 2
+    int UpperCornersAgainst(const w2b::util::Json& light, const ModelLightingLookup& lookup)
+    {
+        CollisionWorld world;
+        const WorldTracer tracer(world, 0x2001, true);
+        LightGrid grid{};
+        grid.sun = 1;
+        grid.rowAxis = 0;
+        grid.colAxis = 1;
+        grid.colors.assign(2 * gridPaletteSize, 50);
+        grid.entries = {{0, 2, 0}, {0, 0, 0}};
+        for (const int x : {4098, 4099})
+            for (const int y : {4096, 4097})
+                for (const int z : {2048, 2049})
+                    grid.points[{x, y, z}] = z == 2049;
+        const auto lights = w2b::util::Json::array({{{"type", 0}}, {{"type", 1}}, light});
+        w2b::util::Json placements{{"models", {{{"lightingOrigin", {80, 16, 32}}, {"primaryLightIndex", 2}}}}};
+        SampleModelLighting(grid, placements, tracer, lookup, lights, true);
+        return placements.at("models")[0].at("visibility").get<int>();
+    }
+
+    w2b::util::Json Light(int type, std::array<double, 3> origin, std::array<double, 3> dir, double radius, double rotationLimit)
+    {
+        return {{"type", type}, {"origin", origin}, {"dir", dir}, {"radius", radius}, {"cosHalfFovOuter", 0.70710678},
+                {"rotationLimit", rotationLimit}};
+    }
+}
+
+TEST_CASE("The model lookup tests a corner's light volume at the height of the origin's x")
+{
+    // t4sp sub_71D340 and BlackOps.exe sub_70F250: the upper corners are tested at floor(80 / 64) * 64 + 64 = 128, outside
+    // this omni light around their real height of 64, so nothing counts against light 2
+    const auto omni = Light(3, {80, 16, 64}, {0, 0, 1}, 40, 1);
+    CHECK(UpperCornersAgainst(omni, WorldAtWarLookup) == 255);
+    CHECK(UpperCornersAgainst(omni, BlackOpsLookup) == 255);
+    // the same light around the tested height: half the weight is against it
+    const auto tested = Light(3, {80, 16, 128}, {0, 0, 1}, 40, 1);
+    CHECK(UpperCornersAgainst(tested, BlackOpsLookup) == 128);
+}
+
+TEST_CASE("BO1 lengthens a spot light's reach to its radius over cosHalfFovOuter")
+{
+    // a spot 72 units above the tested corners, 75.5 away: past its radius of 60, within 60 / cos 45 = 84.9
+    const auto spot = Light(2, {80, 16, 200}, {0, 0, 1}, 60, 1);
+    CHECK(UpperCornersAgainst(spot, WorldAtWarLookup) == 255);
+    CHECK(UpperCornersAgainst(spot, BlackOpsLookup) == 128);
+}
+
+TEST_CASE("A spot light with a rotation limit reaches the cone it sweeps")
+{
+    // facing +x: the corners at x 64 lie 77 degrees off its axis, outside the 45 degree cone and inside 45 + 40 degrees
+    const auto fixed = Light(2, {80, 16, 200}, {1, 0, 0}, 200, 1);
+    const auto rotating = Light(2, {80, 16, 200}, {1, 0, 0}, 200, 0.76604444);
+    for (const auto& lookup : {WorldAtWarLookup, BlackOpsLookup})
+    {
+        CHECK(UpperCornersAgainst(fixed, lookup) == 255);
+        CHECK(UpperCornersAgainst(rotating, lookup) == 170);
+    }
 }

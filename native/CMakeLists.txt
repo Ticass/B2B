@@ -167,6 +167,7 @@ add_library(w2b_world STATIC
     src/world/mesh_merge.cpp
     src/world/one_way_collision.cpp
     src/world/primary_lights.cpp
+    src/world/sun_flare.cpp
     src/world/probe_plan.cpp
     src/world/probe_stage.cpp
     src/world/render_world.cpp
@@ -256,6 +257,7 @@ add_library(w2b_pipeline STATIC src/pipeline/finish.cpp src/pipeline/audit.cpp s
     src/pipeline/menu_song.cpp src/pipeline/menu_stage.cpp src/pipeline/menu_runtime.cpp
     src/pipeline/menu_artwork.cpp src/pipeline/menu_pixels.cpp src/pipeline/menu_media.cpp
     src/pipeline/rumbles.cpp
+    src/pipeline/sun_flare_stage.cpp
     src/pipeline/materials_stage.cpp src/pipeline/effects_stage.cpp
     src/pipeline/scripts_stage.cpp src/pipeline/hooks_stage.cpp src/pipeline/sound_mix.cpp src/pipeline/amb_stage.cpp src/pipeline/sound_refs.cpp src/pipeline/coverage_stage.cpp src/pipeline/hud_stage.cpp src/pipeline/hud_menus.cpp src/pipeline/source_zones.cpp src/pipeline/impact_table.cpp src/pipeline/unread_assets.cpp src/pipeline/destructibles.cpp src/pipeline/ingame_menus.cpp src/pipeline/script_menus.cpp src/pipeline/weapon_runtime.cpp src/pipeline/weapon_visuals.cpp src/pipeline/skybox_stage.cpp src/pipeline/client_stage.cpp src/pipeline/lighting_tail.cpp src/pipeline/bridge_tail.cpp
     src/pipeline/actor_trees.cpp src/pipeline/bridge_sound.cpp src/pipeline/bridge_geometry.cpp src/pipeline/geometry_materials.cpp
@@ -275,7 +277,8 @@ enable_testing()
 if(EXISTS "${OAT_THIRDPARTY}/catch2/CMakeLists.txt")
     add_subdirectory("${OAT_THIRDPARTY}/catch2" catch2 EXCLUDE_FROM_ALL)
     add_executable(w2b_tests tests/test_text.cpp tests/test_registers.cpp tests/test_translate.cpp
-        tests/test_world_vertices.cpp tests/test_world_fbx.cpp tests/test_collision_world.cpp tests/test_textures.cpp tests/test_launcher.cpp tests/test_extract.cpp tests/test_pipeline.cpp tests/test_t6_material.cpp tests/test_gsc.cpp tests/test_source_game.cpp tests/test_shader_analysis.cpp tests/test_xanim_notes.cpp tests/test_light_grid.cpp tests/test_lightmap.cpp tests/test_primary_lights.cpp tests/test_visions.cpp tests/test_bo1_bloom.cpp tests/test_effects.cpp tests/test_probe_stage.cpp)
+        tests/test_sun_flare.cpp
+        tests/test_world_vertices.cpp tests/test_world_fbx.cpp tests/test_collision_world.cpp tests/test_textures.cpp tests/test_launcher.cpp tests/test_extract.cpp tests/test_pipeline.cpp tests/test_t6_material.cpp tests/test_gsc.cpp tests/test_source_game.cpp tests/test_shader_analysis.cpp tests/test_xanim_notes.cpp tests/test_light_grid.cpp tests/test_lightmap.cpp tests/test_primary_lights.cpp tests/test_bo1_light_constants.cpp tests/test_visions.cpp tests/test_bo1_bloom.cpp tests/test_effects.cpp tests/test_probe_stage.cpp)
     target_link_libraries(w2b_tests PRIVATE w2b_shaders w2b_world w2b_launcher w2b_extract w2b_pipeline w2b_models w2b_visions w2b_sound Catch2::Catch2WithMain)
     add_executable(fake_unlinker tests/fake_unlinker.cpp)
     add_dependencies(w2b_tests fake_unlinker)

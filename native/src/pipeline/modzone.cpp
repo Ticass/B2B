@@ -651,7 +651,9 @@ namespace w2b::pipeline
         static const regex::Regex failedEntry("ERROR: Could not load asset \"([^\"]+)\" of type \"([^\"]+)\"");
         const auto ff = work / "out" / "mod.ff";
         bool linked = false;
-        for (int attempt = 0; attempt < MAX_DROPS; attempt++)
+        // only drops count against the budget: the linker stops at the first image its ipak lacks, so a cold image
+        // cache recovers one image per link, and each recovery is progress (an image the next link finds)
+        for (int drops = 0; drops < MAX_DROPS;)
         {
             files::WriteText(zoneFile, zoneText);
             std::vector<std::string> command{Str(linker), "--no-color", "--base-folder", Str(bo2), "--source-search-path", Str(zoneFile.parent_path()),
@@ -709,6 +711,7 @@ namespace w2b::pipeline
                     if (protectedLines.count(Strip(*line)))
                         throw StepError("RuntimeError", "required converted asset cannot link: " + *line + "; it will NOT be dropped; see " + Str(work / "linker.log"));
                     zoneText = candidate;
+                    drops++;
                     auto first = errors.empty() ? std::string() : errors[0];
                     if (StartsWith(first, "ERROR: "))
                         first = first.substr(7);

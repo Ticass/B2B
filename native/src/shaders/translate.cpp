@@ -16,6 +16,71 @@ namespace w2b::shaders
     {
         using util::Json;
 
+        // A read of a model-lighting volume whose 4x4x4 blocks hold the source engine's interior. Blocks are
+        // 4-aligned (BlackOps.exe sub_71E370 places each at a multiple of 4 texels), so the block is found from
+        // the coordinate. The 56 outer texels are the light grid's samples as gamma (sub_70C4D0: sqrt of the
+        // scaled linear value); the 8 inner ones hold the sqrt of their linear mean (sub_70CF40), which T6 leaves
+        // zero. Trilinear filtering gives the inner texels weight only inside the inner region, so the read adds
+        // that weight times the mean: a read along a normal lies on the block's face and costs nothing more.
+        std::string BlockInteriorMeanFunction(const std::string& reg)
+        {
+            const std::string tex = "tex_" + reg;
+            return "float4 waw_block_" + reg + "(float3 uvw)\n"
+                   "{\n"
+                   "    float4 texel = " + tex + ".Sample(samp_" + reg + ", uvw);\n"
+                   "    uint w, h, d;\n"
+                   "    " + tex + ".GetDimensions(w, h, d);\n"
+                   "    float3 at = uvw * float3(w, h, d);\n"
+                   "    float3 origin = floor(at * 0.25) * 4.0;\n"
+                   "    float3 inner = saturate(min(at - origin - 0.5, origin + 3.5 - at));\n"
+                   "    float weight = inner.x * inner.y * inner.z;\n"
+                   "    [branch] if (weight > 0.0)\n"
+                   "    {\n"
+                   "        float3 squares = 0.0;\n"
+                   "        [loop] for (int i = 0; i < 64; i++)\n"
+                   "        {\n"
+                   "            int3 p = int3(i & 3, (i >> 2) & 3, i >> 4);\n"
+                   "            if (min(p.x, min(p.y, p.z)) == 0 || max(p.x, max(p.y, p.z)) == 3)\n"
+                   "            {\n"
+                   "                float3 s = " + tex + ".Load(int4(int3(origin) + p, 0)).rgb;\n"
+                   "                squares += s * s;\n"
+                   "            }\n"
+                   "        }\n"
+                   "        texel.rgb += weight * sqrt(squares / 56.0);\n"
+                   "    }\n"
+                   "    return texel;\n"
+                   "}";
+        }
+
+        // A read of a depth texture the source engine bound for a hardware compare: ps_3_0 texld/texldl/texldp then
+        // return the compare of the coordinate's z (texldp: z / w) with the stored depth, not the depth. `uv` is
+        // already projected for texldp.
+        std::string DepthCompareRead(const std::string& op, const std::string& sampler, const std::string& uv, const std::string& coord,
+                                     const std::string& original)
+        {
+            if (op != "texld" && op != "texldl" && op != "texldp")
+                throw ShaderError("a depth compare cannot express " + op + ": " + original);
+            const std::string reference = op == "texldp" ? "(" + coord + ").z / (" + coord + ").w" : "(" + coord + ").z";
+            return "tex_" + sampler + ".SampleCmpLevelZero(samp_" + sampler + ", " + uv + ", " + reference + ").xxxx";
+        }
+
+        // a contract table (rows of four floats) the bound constants index
+        std::string StaticTable(const std::string& name, const util::Json& rows)
+        {
+            if (!rows.is_array() || rows.empty())
+                throw ShaderError("contract table " + name + " has no rows");
+            std::string out = "static const float4 " + name + "[" + std::to_string(rows.size()) + "] = {";
+            for (size_t i = 0; i < rows.size(); i++)
+            {
+                const auto& row = rows[i];
+                if (!row.is_array() || row.size() != 4)
+                    throw ShaderError("contract table " + name + " row " + std::to_string(i) + " is not four floats");
+                out += std::string(i ? ", " : " ") + "float4(" + util::FloatRepr(row[0].get<double>()) + ", " + util::FloatRepr(row[1].get<double>()) + ", " +
+                       util::FloatRepr(row[2].get<double>()) + ", " + util::FloatRepr(row[3].get<double>()) + ")";
+            }
+            return out + " };";
+        }
+
         template<typename T> struct Ordered // a dict in insertion order: assignment keeps position
         {
             std::vector<std::pair<std::string, T>> items;
@@ -607,6 +672,9 @@ namespace w2b::shaders
             }
             if (entryName.empty())
                 resources.insert(resources.end(), literals.begin(), literals.end());
+            if (const Json* tables = Section("tables"))
+                for (const auto& [name, rows] : tables->items())
+                    resources.push_back(StaticTable(name, rows));
 
             std::vector<std::pair<std::string, std::string>> declared; // (typ|tex|samp) -> reg
             for (const auto& [reg, dim] : samplers.items)
@@ -629,6 +697,14 @@ namespace w2b::shaders
                 const std::string typ = dim == "2d" ? "Texture2D" : dim == "cube" ? "TextureCube" : "Texture3D";
                 if (Truthy(entry) && (Get(entry, "constant") || Get(entry, "fetch")))
                     continue;
+                if (Truthy(entry) && Truthy(Get(entry, "depth_compare")))
+                {
+                    if (dim != "2d")
+                        throw ShaderError("a depth compare needs a 2D texture: " + reg);
+                    resources.push_back(typ + "<float4> tex_" + reg + " : register(t" + std::to_string(tex) + ");");
+                    resources.push_back("SamplerComparisonState samp_" + reg + " : register(s" + std::to_string(samp) + ");");
+                    continue;
+                }
                 if (Truthy(entry) && Truthy(Get(entry, "point_load")))
                 {
                     if (dim != "2d")
@@ -653,6 +729,13 @@ namespace w2b::shaders
             }
             for (const auto& [reg, code] : sampleTexel.items)
                 resources.push_back("float4 waw_texel_" + reg + "(float4 T) { return " + code + "; }");
+            for (const auto& [reg, dim] : samplers.items)
+                if (Truthy(Get(Get(samplerBindings, reg), "block_interior_mean")))
+                {
+                    if (dim != "volume")
+                        throw ShaderError("a block interior needs a volume sampler: " + reg + "/" + dim);
+                    resources.push_back(BlockInteriorMeanFunction(reg));
+                }
 
             inputs = Bind("inputs", inputs);
             outputs = Bind("outputs", outputs);
@@ -806,6 +889,12 @@ namespace w2b::shaders
                             throw ShaderError("vertex texture reads must use explicit LOD");
                         expr = sample + ".Sample(" + state + ", " + uv + ")";
                     }
+                    if (Truthy(Get(entry, "block_interior_mean")))
+                    {
+                        if (op != "texld")
+                            throw ShaderError("a block interior read needs texld: " + original);
+                        expr = "waw_block_" + sampler + "(" + uv + ")";
+                    }
                     if (const Json* fetch = Get(entry, "fetch"))
                     {
                         if (*dim != "2d" || op != "texld")
@@ -820,6 +909,8 @@ namespace w2b::shaders
                         if (Truthy(Get(entry, "reverse_depth_compare")))
                             expr = "float4(2.0 * (" + coord + ").z - (" + expr + ").x, (" + expr + ").yzw)";
                     }
+                    if (Truthy(Get(entry, "depth_compare")))
+                        expr = DepthCompareRead(op, sampler, uv, coord, original);
                     if (constant)
                     {
                         std::vector<std::string> values;

@@ -1419,6 +1419,62 @@ namespace BSP
         }
     }
 
+    // The source map's sun sprite and flare, converted from its .sun file by the converter
+    // (native/src/world/sun_flare.h, BO1 maps). Release T6 never reads sun/<map>.sun: sub_7108F0 rebuilds
+    // GfxWorld::sun from the r_sun* dvars only under r_sun_from_dvars, so sub_7668C0 draws the
+    // sun sprite and flare from this baked copy, and only with hasValidData set.
+    bool GfxWorldLinker::LoadSunFlare(GfxWorld& gfxWorld) const
+    {
+        const auto file = m_search_path.Open(GetFileNameForBSPAsset("sunflare.json"));
+        if (!file.IsOpen())
+            return true;
+        try
+        {
+            const auto data = json::parse(*file.m_stream);
+            auto& sun = gfxWorld.sun;
+            for (const auto& [field, slot] : {std::pair{"spriteMaterial", &sun.spriteMaterial}, std::pair{"flareMaterial", &sun.flareMaterial}})
+            {
+                const auto name = data.at(field).get<std::string>();
+                auto* material = m_context.LoadDependency<AssetMaterial>(name);
+                if (!material)
+                {
+                    con::error("Could not load sun flare material {}", name);
+                    return false;
+                }
+                *slot = material->Asset();
+            }
+            sun.spriteSize = data.at("spriteSize").get<float>();
+            sun.flareMinSize = data.at("flareMinSize").get<float>();
+            sun.flareMinDot = data.at("flareMinDot").get<float>();
+            sun.flareMaxSize = data.at("flareMaxSize").get<float>();
+            sun.flareMaxDot = data.at("flareMaxDot").get<float>();
+            sun.flareMaxAlpha = data.at("flareMaxAlpha").get<float>();
+            sun.flareFadeInTime = data.at("flareFadeInTime").get<int>();
+            sun.flareFadeOutTime = data.at("flareFadeOutTime").get<int>();
+            sun.blindMinDot = data.at("blindMinDot").get<float>();
+            sun.blindMaxDot = data.at("blindMaxDot").get<float>();
+            sun.blindMaxDarken = data.at("blindMaxDarken").get<float>();
+            sun.blindFadeInTime = data.at("blindFadeInTime").get<int>();
+            sun.blindFadeOutTime = data.at("blindFadeOutTime").get<int>();
+            sun.glareMinDot = data.at("glareMinDot").get<float>();
+            sun.glareMaxDot = data.at("glareMaxDot").get<float>();
+            sun.glareMaxLighten = data.at("glareMaxLighten").get<float>();
+            sun.glareFadeInTime = data.at("glareFadeInTime").get<int>();
+            sun.glareFadeOutTime = data.at("glareFadeOutTime").get<int>();
+            for (auto i = 0u; i < 3; i++)
+                sun.sunFxPosition.v[i] = data.at("sunFxPosition").at(i).get<float>();
+            sun.hasValidData = true;
+            con::info("Loaded source sun flare ({} sprite, {} flare)", data.at("spriteMaterial").get<std::string>(),
+                      data.at("flareMaterial").get<std::string>());
+            return true;
+        }
+        catch (const json::exception& e)
+        {
+            con::error("Invalid sun flare in sunflare.json: {}", e.what());
+            return false;
+        }
+    }
+
     // BO1's GfxWorldSunColor is T6's GfxWorldSun with a ground colour, a shadow sample size and a skybox HDR
     // scale added: the shared fields carry over as they are. The exposure is T6's unit scale (hdrControl0.x = 1/4),
     // the scale the converted lightmaps are encoded for; BO1's own exposure is not yet measured against it.
@@ -1741,6 +1797,8 @@ namespace BSP
         LoadModels(*gfxWorld);
 
         if (!LoadSunData(*gfxWorld)) return nullptr;
+
+        if (!LoadSunFlare(*gfxWorld)) return nullptr;
 
         LoadDynEntData(*gfxWorld);
 

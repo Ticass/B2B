@@ -100,7 +100,7 @@ namespace BSP
                     READ_LIGHT_FLOAT(radius); READ_LIGHT_FLOAT(cosHalfFovOuter); READ_LIGHT_FLOAT(cosHalfFovInner);
                     READ_LIGHT_FLOAT(cosHalfFovExpanded); READ_LIGHT_FLOAT(rotationLimit); READ_LIGHT_FLOAT(translationLimit);
 #undef READ_LIGHT_FLOAT
-                    // T6 sub_782FA0 builds lightFallOffA/B and lightSpotDir.w
+                    // T6 sub_784740 builds lightFallOffA/B and lightSpotDir.w
                     // from these precomputed fields (waw2bo2 lighting.t6_light_fields)
                     const auto readVec4 = [](const json& v) { return vec4_t{{v.at(0).get<float>(), v.at(1).get<float>(), v.at(2).get<float>(), v.at(3).get<float>()}}; };
                     if (row.contains("falloff"))
@@ -109,9 +109,16 @@ namespace BSP
                         light.aAbB = readVec4(row.at("aAbB"));
                     if (row.contains("dAttenuation"))
                         light.dAttenuation = row.at("dAttenuation").get<float>();
-                    // sub_73AC60 makes roundness 0 spots SPOT_SQUARE, 1 SPOT_ROUND
+                    // sub_73C410 makes roundness 0 spots SPOT_SQUARE, 1 SPOT_ROUND
                     if (row.contains("roundness"))
                         light.roundness = row.at("roundness").get<float>();
+                    // sub_784740 builds lightSpotFactors and lightSpotCookieSlideControl from them
+                    if (row.contains("cookieControl0"))
+                    {
+                        light.cookieControl0 = readVec4(row.at("cookieControl0"));
+                        light.cookieControl1 = readVec4(row.at("cookieControl1"));
+                        light.cookieControl2 = readVec4(row.at("cookieControl2"));
+                    }
                     const auto name = row.at("defName").get<std::string>();
                     if (!name.empty())
                     {

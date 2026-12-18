@@ -5,6 +5,7 @@
 // (resolved through the IWD recovery that serves this operation) and the
 // technique sets and shader programs they use; content_source/weapons.visuals.json.
 
+#include "core/source_game.h"
 #include "core/text.h"
 
 #include <filesystem>
@@ -28,6 +29,8 @@ namespace w2b::pipeline
         std::optional<std::filesystem::path> bo2Raw;
         std::map<std::string, std::filesystem::path> nativeFallbacks; // material -> BO2 equivalent
         bool layeredVertexData = false;
+        source_game::ProgramReads programReads;
+        std::vector<std::array<double, 4>> blackOpsLightAttenuations; // world::BlackOpsLightAttenuations rows
     };
 
     struct WeaponVisuals

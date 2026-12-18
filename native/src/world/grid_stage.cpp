@@ -91,7 +91,7 @@ namespace w2b::world
         const WorldTracer tracer(collision, 0x2001, request.compensated);
         auto placements = Json::parse(files::ReadText(request.models->placements));
         const auto lights = Json::parse(files::ReadText(request.models->primaryLights));
-        auto samples = SampleModelLighting(grid, placements, tracer, lights.at("lights"), request.compensated);
+        auto samples = SampleModelLighting(grid, placements, tracer, request.lookup, lights.at("lights"), request.compensated);
         if (const auto shared = SharePalettes(grid.colors, samples.palette, placements))
             samples.summary["shared_palettes"] = shared;
         files::WriteText(request.models->placements, util::JsonDumps(placements, 1) + "\n");

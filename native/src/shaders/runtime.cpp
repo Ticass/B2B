@@ -305,8 +305,7 @@ namespace w2b::shaders
         }
 
         Json BindMaterialCore(const materials::WawMaterial& sourceMaterial, materials::T6Material& outputMaterial, const std::vector<fs::path>& roots, Output& output,
-                              const fs::path& nativeRoot, const std::optional<std::array<double, 4>>& falloffPlacement, const bool lightShadows,
-                              const bool trailGeometry)
+                              const fs::path& nativeRoot, const BindOptions& options)
         {
             Json result{{"active", Json::array()}, {"unsupported", Json::array()}};
             const auto& sourceName = sourceMaterial.techniqueSet;
@@ -356,7 +355,7 @@ namespace w2b::shaders
                         bool normalizedDepth;
                         std::tie(vertexAssembly, normalizedDepth) = NormalizeSoftParticleDepth(vertexAssembly, AssemblyOf(*binary));
                         auto vertexBinding = VertexContract(vertexAssembly, sourcePass, targetPass, nativeRoot, true, sourceMaterial,
-                                                            pristine.worldVertFormat != 0, trailGeometry);
+                                                            pristine.worldVertFormat != 0, options.trailGeometry);
                         AddFogHook(vertexBinding, vertexAssembly, targetPass, nativeRoot);
                         if (normalizedDepth)
                             vertexBinding["soft_particle_depth"] = "packed WaW depth to T6 camera depth";
@@ -376,7 +375,8 @@ namespace w2b::shaders
                         auto contract = [&]
                         {
                             const profile::Scope scope("bind: pixel contract");
-                            return PairedPixelContract(assembly, pixelPass, targetPass, nativeRoot, linked, visibility, sourceMaterial, falloffPlacement, &outputMaterial);
+                            return PairedPixelContract(assembly, pixelPass, targetPass, nativeRoot, linked, visibility, sourceMaterial, options.falloffPlacement,
+                                                       options.blackOpsLightAttenuations, options.programReads, &outputMaterial);
                         }();
                         if (outputScale)
                             contract["output_rgb_scale"] = WAW_OUTPUT_SCALE;
@@ -435,7 +435,7 @@ namespace w2b::shaders
                         try
                         {
                             const auto vertexAssembly = EmbedLiterals(AssemblyOf(*vertexBinary), sourcePass, "vs");
-                            auto vertexBinding = VertexContract(vertexAssembly, sourcePass, targetPass, nativeRoot, false, sourceMaterial, false, trailGeometry);
+                            auto vertexBinding = VertexContract(vertexAssembly, sourcePass, targetPass, nativeRoot, false, sourceMaterial, false, options.trailGeometry);
                             AddFogHook(vertexBinding, vertexAssembly, targetPass, nativeRoot);
                             AddVertex(vertexBinding, result);
                             const auto vertexTranslation = Translate(vertexAssembly, &vertexBinding);
@@ -537,7 +537,7 @@ namespace w2b::shaders
                 std::vector<int> readers;
                 for (const int slot : REACHABLE_LIT_SLOTS)
                 {
-                    if (!lightShadows && SHADOWED_LIT_SLOTS.count(slot))
+                    if (!options.lightShadows && SHADOWED_LIT_SLOTS.count(slot))
                         continue;
                     if (activeSlots.count(slot) || !Has(pristine, slot))
                         continue;
@@ -645,12 +645,12 @@ namespace w2b::shaders
     }
 
     Json BindMaterial(const materials::WawMaterial& sourceMaterial, materials::T6Material& outputMaterial, const std::vector<fs::path>& roots, Output& output, const fs::path& nativeRoot,
-                      const std::optional<std::array<double, 4>>& falloffPlacement, const bool lightShadows, const bool trailGeometry)
+                      const BindOptions& options)
     {
         auto result = [&]
         {
             const profile::Scope scope("bind: core");
-            return BindMaterialCore(sourceMaterial, outputMaterial, roots, output, nativeRoot, falloffPlacement, lightShadows, trailGeometry);
+            return BindMaterialCore(sourceMaterial, outputMaterial, roots, output, nativeRoot, options);
         }();
         // original WaW cube channels are shared by translated and native readers
         const profile::Scope scope("bind: native probes (lock included)");

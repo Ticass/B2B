@@ -71,9 +71,10 @@ program is tried. Each adapter below was measured on stock T6 programs:
 | `waw_ubyte4_vector` (NORMAL, tangent in TEXCOORD2) | biased byte `b/127-1`, scale `w/255+0.7529` | signed byte in unorm (`v>=.5 ? 2v-2 : 2v`); re-encoded with `w=63` (scale 1) |
 | `waw_uv_lightmap` | world float4 texcoord = UV + lightmap UV | TEXCOORD0 + TEXCOORD1 |
 | `baseLightingCoords` | lp_* VS -> PS model lighting offset | `gridLightingCoordsAndVis` (cb3[4]); `.w` = sun visibility, carried on the same varying |
-| `modelLightingSampler` | `2 L C` gamma | `sqrt(hdr 32 L^2 C^2)`: texel * `sqrt(8 hdr)`, alpha = grid sun visibility |
+| `modelLightingSampler` | `2 L C` gamma | `sqrt(hdr 32 L^2 C^2)`: texel * `sqrt(8 hdr)`, alpha = grid sun visibility. A BO1 program multiplies by `hdrControl0` itself before its own sqrt (same value T6 binds, 0.15425 on Kino), so its texel is scaled by `sqrt(8)` alone: T6's palette bytes are BO1's texels over `sqrt(8)` (measured on Kino's lobby volume) |
 | `fogColor`, `sunDiffuse`, `sunSpecular` | gamma, summed in gamma | linear before `* hdrControl0.x`, `sqrt`: converted per quantity; `sunSpecular` has no T6 field, T6 drives sun specular with `sunDiffuse` |
 | `shadowmapSamplerSun` | point-sampled depth, manual compare | same lookup matrix/partitions, comparison sampler: texels read with `Load` (no sampler) |
+| `shadowmapSamplerSun`, `shadowmapSamplerSpot` (BO1) | D24S8 depth textures (d3d9 capture: sun 1024x2048, spot 512x2048): `texldl`/`texldp` return the hardware compare, averaged as visibility | `SampleCmpLevelZero` through T6's own comparison sampler, reference `z` (`z / w` for `texldp`) from T6's `shadowLookupMatrix` |
 | `reflectionProbeSampler` | `rgb * a` gamma | `rgb / (a + 1e-6)` linear |
 | `lightmapSamplerSecondary/Primary` | two textures | one page: WaW-encoded copy, exact V remap per sub-page |
 | `destructibleParms` | WaW destructible fade | neutral 0 (no WaW destructibles) |
@@ -87,7 +88,7 @@ Unit conversions are recorded per bound pass (`unit_conversions`).
 
 WaW lit_spot/lit_omni programs read per-light code uniforms set by WaW
 `sub_742400`/`sub_7425D0`; T6 sets its own from `ComPrimaryLight` fields in
-`sub_782FA0`. Both keep the light position camera-relative, like the world
+`sub_784740`. Both keep the light position camera-relative, like the world
 matrix. The adapter rebuilds each WaW uniform from T6 rows:
 
 | WaW uniform | WaW value | Rebuilt from |
@@ -104,13 +105,45 @@ formulas yield exactly those values (and T6 donors get a 1 - d/radius window).
 WaW reads the attenuation ramp from row 0 of every secondary lightmap page;
 the placement samples that row's centre. A map whose local lights use
 several light defs is rejected for these passes (reported). Spots are staged
-with roundness 0.5: T6 `sub_73AC60` turns roundness 0 into SPOT_SQUARE
+with roundness 0.5: T6 `sub_73C410` turns roundness 0 into SPOT_SQUARE
 (technique 9) and 1 into SPOT_ROUND (11), donor techniques that would decode
 the WaW-encoded page as a T6 page (white surfaces in game). The
 `*_DLIGHT_GLIGHT` techniques (15-25, a dynamic light also touches the surface)
 draw their base technique's WaW pass; dynamic light is not added yet. Primary-light
 shadow maps are not converted, so lights are staged with `canUseShadowMap` 0
 and the shadowed slots (8, 14) are unreachable.
+
+### BO1 primary lights
+
+BO1 sets its light constants in `BlackOps.exe` `sub_740020` (from the runtime
+light `sub_6F6800` builds), with more rows than T6 fills and other layouts. T6
+`sub_784740` never writes `lightAttenuation` or `lightConeControl2`, and writes
+`lightSpotMatrix0-2` with the matrix's columns 0, 1 and 3, so binding BO1's
+spot programs to T6's rows of the same names gave them no spot light.
+
+`world::StagePrimaryLights` stages a BO1 spot or omni light with its own
+`aAbB`, its own falloff (equal ends moved one unit apart, so T6's remap gives
+BO1's `(1, -x)` and `(-1, y)`), `roundness` = `angle.w` (the map source's
+`roundness` key) and `dAttenuation` = the index of its row in a table of BO1
+`lightAttenuation` values. The T6 linker also loads the cookie controls, which
+both setters turn into the cookie rows with the same formula. The binding
+(`runtime::BlackOpsLightConstant`) rebuilds each BO1 constant from T6's rows:
+
+| BO1 constant | Rebuilt from |
+|---|---|
+| `lightAttenuation` | table row `lightSpotDir.w` |
+| `lightFallOffA` (spot) / `lightFallOffB` | T6 `lightFallOffA.zyxw` / `lightFallOffB.zyxw` |
+| `lightFallOffA` (omni) | (`lightFallOffA.zw`, `lightFallOffB.zw`) |
+| `lightSpotMatrix0`, `1`, `3` | T6 `lightSpotMatrix0`, `1`, `2` |
+| `lightSpotMatrix2` | far/(far-near) * column 3, w less that times near (`sub_66C300`) |
+| `lightSpotAABB` | 1 / T6 `lightSpotAABB` |
+| `lightConeControl1` | from roundness (T6 `lightConeControl1.w`) |
+| `lightConeControl2` | (aAbB.x aAbB.z, aAbB.y aAbB.w, -2, 3) |
+| `lightSpotFactors` (spot) | (`lightSpotFactors.z`, 0, `lightSpotCookieSlideControl.z`, `lightSpotFactors.w`) |
+| `lightSpotCookieSlideControl` | (`lightSpotFactors.xy`, `lightSpotCookieSlideControl.xy`) |
+
+`test_bo1_light_constants.cpp` checks these on WARP against the values BO1
+drew Kino's light 29 with.
 
 ## Layered world materials
 

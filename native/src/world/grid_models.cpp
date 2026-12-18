@@ -3,7 +3,9 @@
 #include "core/parallel.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
+#include <span>
 #include <stdexcept>
 
 namespace w2b::world
@@ -17,6 +19,7 @@ namespace w2b::world
         struct Corner
         {
             Vec3 position;
+            Vec3 volumePoint; // where the lookup tests it against the light's volume
             double weight;
             const GridEntry* entry;
             std::optional<bool> visible;
@@ -36,10 +39,11 @@ namespace w2b::world
 
         struct ModelCell
         {
+            Vec3 origin;
             Cell first;
             Vec3 fractions;
 
-            explicit ModelCell(const Vec3& origin)
+            explicit ModelCell(const Vec3& at) : origin(at)
             {
                 for (std::size_t axis = 0; axis < first.size(); ++axis)
                 {
@@ -68,14 +72,20 @@ namespace w2b::world
                     weight *= step[axis] ? cell.fractions[axis] : 1.0 - cell.fractions[axis];
                     position[axis] = key[axis] * cellSize[axis] - gridOffset;
                 }
+                // t4sp sub_71D340 and BlackOps.exe sub_70F250 rebuild the corner from the origin for the light volume test,
+                // and both floor the origin's x, not its z, for the height (BO1 0x70F297: x * 1/64, floored, times 64)
+                auto volumePoint = position;
+                volumePoint[2] = std::floor(cell.origin[0] / cellSize[2]) * cellSize[2] + step[2] * cellSize[2];
                 const auto found = grid.points.find(key);
-                corners[bits] = {position, weight, found == grid.points.end() ? nullptr : &grid.entries[found->second], {}};
+                corners[bits] = {position, volumePoint, weight, found == grid.points.end() ? nullptr : &grid.entries[found->second], {}};
             }
             return corners;
         }
 
-        int DominantLight(std::array<Corner, 8>& corners, const WorldTracer& tracer,
-                          const Vec3& origin, std::vector<Corner*>& kept)
+        using source_game::ModelCornerTrace;
+
+        int DominantLight(std::array<Corner, 8>& corners, const WorldTracer& tracer, const Vec3& origin,
+                          ModelCornerTrace trace, std::vector<Corner*>& kept)
         {
             bool found = false;
             int light = 0;
@@ -86,7 +96,8 @@ namespace w2b::world
                 if (!corner.entry || corner.weight < cornerMinWeight)
                     continue;
                 const auto primary = corner.entry->primary;
-                const bool blocked = (corner.entry->trace & (1u << i)) && !corner.Visible(tracer, origin);
+                const bool marked = trace == ModelCornerTrace::EveryCornerOnce || (corner.entry->trace & (1u << i));
+                const bool blocked = marked && !corner.Visible(tracer, origin);
                 if (blocked && found)
                     continue;
                 if (!blocked && !found)
@@ -108,32 +119,66 @@ namespace w2b::world
             return light;
         }
 
-        bool InLightVolume(const util::Json& light, const Vec3& position, bool compensated)
+        // a primary light as the model lookup tests a corner against it (t4sp sub_5953C0, BlackOps.exe sub_640F80)
+        struct LightVolume
         {
-            const auto type = light.at("type").get<int>();
-            if (type < 2)
-                return type == 1;
-            const auto delta = Subtract(light.at("origin").get<Vec3>(), position);
+            int type = 0;
+            Vec3 origin{}, dir{};
+            double radius = 0, cosHalfFovOuter = 0, rotationLimit = 1;
+        };
+
+        std::vector<LightVolume> ReadLightVolumes(const util::Json& lights)
+        {
+            std::vector<LightVolume> volumes;
+            volumes.reserve(lights.size());
+            for (const auto& light : lights)
+            {
+                const auto type = light.at("type").get<int>();
+                if (type < 2)
+                {
+                    volumes.push_back({type});
+                    continue;
+                }
+                LightVolume volume{type, light.at("origin").get<Vec3>(), {}, light.at("radius").get<double>()};
+                if (type != 3) // an omni light has no cone (sub_640F80 returns before it)
+                {
+                    volume.dir = light.at("dir").get<Vec3>();
+                    volume.cosHalfFovOuter = light.at("cosHalfFovOuter").get<double>();
+                    volume.rotationLimit = light.at("rotationLimit").get<double>();
+                }
+                volumes.push_back(volume);
+            }
+            return volumes;
+        }
+
+        // the cone a rotating spot sweeps: cos(outer half angle + rotation limit angle) (t4sp sub_595370, inline in sub_640F80)
+        double ExpandedCone(const double cosOuter, const double rotation)
+        {
+            return cosOuter * rotation - std::sqrt((1.0 - cosOuter * cosOuter) * (1.0 - rotation * rotation));
+        }
+
+        double Reach(const LightVolume& light, const source_game::SpotLightReach reach)
+        {
+            const bool spot = light.type == 2;
+            return spot && reach == source_game::SpotLightReach::RadiusOverCosOuter ? light.radius / light.cosHalfFovOuter : light.radius;
+        }
+
+        bool InLightVolume(const LightVolume& light, const Vec3& position, const source_game::SpotLightReach reach, bool compensated)
+        {
+            if (light.type < 2)
+                return light.type == 1;
+            const auto delta = Subtract(light.origin, position);
             const auto distance = SumDot(delta, delta, compensated);
-            const auto radius = light.at("radius").get<double>();
+            const auto radius = Reach(light, reach);
             if (distance >= radius * radius)
                 return false;
-            if (type == 3)
+            if (light.type == 3 || !(-light.cosHalfFovOuter < light.rotationLimit))
                 return true;
-            const auto outer = light.at("cosHalfFovOuter").get<double>();
-            const auto& limit = light.at("rotationLimit");
-            const auto rotation = limit.get<double>();
-            if (!(-outer < rotation))
-                return true;
-            if (rotation != 1.0)
-            {
-                const auto id = light.value("index", util::Json{});
-                throw std::runtime_error("primary light " + (id.is_null() ? "None" : id.dump()) +
-                    ": rotationLimit " + util::JsonDumps(limit, -1) +
-                    " needs WaW's expanded cone (sub_595370), not ported");
-            }
-            const auto along = SumDot(light.at("dir").get<Vec3>(), delta, compensated);
-            return along > 0 && outer * outer * distance <= along * along;
+            const auto along = SumDot(light.dir, delta, compensated);
+            const auto cone = light.rotationLimit == 1.0 ? light.cosHalfFovOuter : ExpandedCone(light.cosHalfFovOuter, light.rotationLimit);
+            if (light.rotationLimit != 1.0 && cone <= 0.0)
+                return light.radius * cone >= along;
+            return along > 0 && cone * cone * distance <= along * along;
         }
 
         constexpr std::uint8_t noPrimaryLight = 255; // T6 counts it toward the sun (sub_757600)
@@ -232,7 +277,8 @@ namespace w2b::world
 
         // BlackOps.exe sub_70F3B0 at the model's lighting origin; `compiled` is the non-sun light it is given
         Sample BlendModel(const LightGrid& grid, const util::Json& model, int compiled, const Columns& columns,
-                          const WorldTracer& tracer, const util::Json& lights, bool compensated,
+                          const WorldTracer& tracer, const source_game::ModelLightingLookup& lookup,
+                          std::span<const LightVolume> lights, bool compensated,
                           std::vector<std::uint8_t>& palette, std::size_t& outside, std::size_t& unreached)
         {
             const auto origin = model.at("lightingOrigin").get<Vec3>();
@@ -241,21 +287,24 @@ namespace w2b::world
             outside += std::ranges::none_of(corners, [](const Corner& corner) { return corner.entry != nullptr; });
             std::vector<Corner*> kept;
             kept.reserve(corners.size());
-            const auto dominant = DominantLight(corners, tracer, origin, kept);
+            const auto dominant = DominantLight(corners, tracer, origin, lookup.cornerTrace, kept);
             const int sun = static_cast<int>(grid.sun);
             const auto light = dominant == 255 ? sun : grid.hasLightRegions && dominant != sun ? compiled : dominant;
+            if (static_cast<std::size_t>(light) >= lights.size())
+                throw std::runtime_error("static model " + model.value("name", std::string{}) + " is lit by primary light " +
+                                         std::to_string(light) + " of " + std::to_string(lights.size()));
             double lit = 0, against = 0, total = 0;
             std::array<double, gridPaletteSize> blend{};
             for (const auto corner : kept)
             {
-                if (!corner->Visible(tracer, origin))
+                if (lookup.cornerTrace == ModelCornerTrace::MarkedCornersTwice && !corner->Visible(tracer, origin))
                     continue;
                 const auto primary = corner->entry->primary;
                 const auto weight = corner->weight;
                 if (primary == light)
                     lit += weight;
                 else if ((primary == 0 || (primary == 255 && light != 0)) &&
-                         InLightVolume(lights.at(light), corner->position, compensated))
+                         InLightVolume(lights[static_cast<std::size_t>(light)], corner->volumePoint, lookup.spotReach, compensated))
                     against += weight;
                 total += weight;
                 const auto offset = corner->entry->color * gridPaletteSize;
@@ -304,7 +353,7 @@ namespace w2b::world
             std::vector<Corner*> kept;
             kept.reserve(corners.size());
             Lookup out;
-            out.dominant = DominantLight(corners, tracer, origin, kept);
+            out.dominant = DominantLight(corners, tracer, origin, ModelCornerTrace::MarkedCornersTwice, kept);
             double total = 0;
             for (const auto corner : kept)
             {
@@ -486,9 +535,10 @@ namespace w2b::world
     }
 
     ModelGridSamples SampleModelLighting(const LightGrid& grid, util::Json& placements, const WorldTracer& tracer,
-                                        const util::Json& lights, bool compensated)
+                                        const source_game::ModelLightingLookup& lookup, const util::Json& lights, bool compensated)
     {
         const auto columns = LowestPoints(grid);
+        const auto volumes = ReadLightVolumes(lights);
         std::vector<std::uint8_t> palette;
         std::size_t count = 0, grounded = 0, unreached = 0, outside = 0;
         for (auto& model : placements.at("models"))
@@ -502,7 +552,7 @@ namespace w2b::world
             const auto ground = model.value("groundLighting", std::uint32_t{0});
             grounded += ground != 0;
             const auto sample = ground ? GroundSample(grid, ground, palette)
-                                       : BlendModel(grid, model, compiled, columns, tracer, lights, compensated, palette, outside, unreached);
+                                       : BlendModel(grid, model, compiled, columns, tracer, lookup, volumes, compensated, palette, outside, unreached);
             model["colorsIndex"] = sample.color;
             model["visibility"] = sample.visibility;
         }

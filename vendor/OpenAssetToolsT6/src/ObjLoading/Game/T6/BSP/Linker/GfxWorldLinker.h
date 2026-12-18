@@ -39,6 +39,7 @@ namespace BSP
         [[nodiscard]] bool LoadSunData(T6::GfxWorld& gfxWorld) const;
         static void LoadBlackOpsSun(const nlohmann::json& source, T6::GfxWorld& gfxWorld);
         static void LoadWorldAtWarSun(const nlohmann::json& data, T6::GfxWorld& gfxWorld);
+        [[nodiscard]] bool LoadSunFlare(T6::GfxWorld& gfxWorld) const;
         void LoadWorldBounds(T6::GfxWorld& gfxWorld) const;
 
         MemoryManager& m_memory;

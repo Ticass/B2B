@@ -16,7 +16,8 @@ namespace w2b::source_game
             "fonts/objectiveFont", // weaponinfo in WaW's raw/ui/hud.menu: UI_FONT_OBJECTIVE
             "", // the Mod Tools' AssetViewer decodes WaW's wavelet IWIs
             "vendor/OpenAssetTools/src/ObjCommon/Game/T4/Weapon/WeaponFields.h",
-            VisionFilm::WorldAtWar, ProbeMips::MipZeroOnly, LightColor::Gamma};
+            VisionFilm::WorldAtWar, ProbeMips::MipZeroOnly, LightColor::Gamma, {ModelLightingInterior::Unfilled, ShadowMapRead::DepthTexel},
+            {ModelCornerTrace::MarkedCornersTwice, SpotLightReach::Radius}};
         return game;
     }
 
@@ -33,7 +34,9 @@ namespace w2b::source_game
             "vendor/OpenAssetTools/src/ObjCommon/Game/T5/Weapon/WeaponFields.h",
             VisionFilm::BlackOps, // bloom_apply_ldr and postfx_color (sub_730700)
             ProbeMips::FullChain,
-            LightColor::Linear};
+            LightColor::Linear,
+            {ModelLightingInterior::SampleMean, ShadowMapRead::HardwareCompare},
+            {ModelCornerTrace::EveryCornerOnce, SpotLightReach::RadiusOverCosOuter}};
         return game;
     }
 

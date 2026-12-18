@@ -5,6 +5,7 @@
 // material and image conversions run over them. Each pass appends to the
 // stage report (a StageReport as JSON).
 
+#include "core/source_game.h"
 #include "core/text.h"
 #include "pipeline/bridge_report.h"
 
@@ -63,6 +64,8 @@ namespace w2b::pipeline::bridge
         bool lightShadows = true;
         bool layeredVertexData = false;
         std::map<std::string, fs::path> nativeFallbacks;
+        source_game::ProgramReads programReads;
+        std::vector<std::array<double, 4>> blackOpsLightAttenuations; // world::BlackOpsLightAttenuations rows
     };
 
     // stage_materials (timed "Convert materials"); returns the technique sets used

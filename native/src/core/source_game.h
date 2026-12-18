@@ -32,6 +32,57 @@ namespace w2b::source_game
         Linear, // BO1: the colour is linear (diffuseColor equals it), staged as it is, so a script intensity carries over
     };
 
+    // what the 8 inner texels of a model's 4x4x4 lighting block hold. The 56 outer texels are the light grid's
+    // directional samples, which a program reads along the normal; a program reading the block centre (its
+    // baseLightingCoords, unoffset) gets the inner ones. T6 fills only the outer texels and leaves the inner ones zero.
+    enum class ModelLightingInterior
+    {
+        Unfilled,   // WaW: CoDWaW.exe has no mean of the 56 samples (no 1/56 constant): its programs read the block as T6 fills it
+        SampleMean, // BO1: sub_70CF40 writes them with the 56 samples' mean (sum times dword_B61548 = 1/56) through sub_70C4D0
+    };
+
+    // what a program's read of shadowmapSamplerSun/shadowmapSamplerSpot returns
+    enum class ShadowMapRead
+    {
+        DepthTexel,      // WaW: the stored depth, which the program compares with its own reference
+        // BO1: both maps are bound as D3DFMT_D24S8 depth textures (75 in the d3d9 capture of BlackOps.exe: sun 1024x2048,
+        // spot 512x2048), so texldl/texldp return the hardware compare of the coordinate's z with the stored depth,
+        // which its programs average as the light's visibility
+        HardwareCompare,
+    };
+
+    // how the game's own shader programs read the textures the engine builds for them
+    struct ProgramReads
+    {
+        ModelLightingInterior modelLightingInterior = ModelLightingInterior::Unfilled;
+        ShadowMapRead shadowMap = ShadowMapRead::DepthTexel;
+    };
+
+    // which of the 8 light grid corners around a static model's lighting origin the model lookup traces to
+    enum class ModelCornerTrace
+    {
+        // WaW: t4sp sub_71C8E0 traces a corner only when its entry's needsTrace bit for that corner is set (byte 3),
+        // and sub_71D440 traces each kept corner again (sub_71C770) before it blends it
+        MarkedCornersTwice,
+        // BO1: BlackOps.exe sub_70EE50 traces every corner (sub_70ECE0, no needsTrace test at 0x70F0FA) and
+        // sub_70F3B0 blends the corners it kept without tracing them again
+        EveryCornerOnce,
+    };
+
+    // how far a spot primary light reaches when the model lookup tests a corner against it
+    enum class SpotLightReach
+    {
+        Radius,             // WaW: t4sp sub_5953C0 compares the distance with the light's radius
+        RadiusOverCosOuter, // BO1: BlackOps.exe sub_640F80 divides a spot's (type 2) radius by its cosHalfFovOuter
+    };
+
+    // the static model lighting lookup's rules that differ between the games
+    struct ModelLightingLookup
+    {
+        ModelCornerTrace cornerTrace;
+        SpotLightReach spotReach;
+    };
+
     struct SourceGame
     {
         std::string_view engine; // OAT's game tag: the unlinker detects it from the zone header
@@ -48,6 +99,8 @@ namespace w2b::source_game
         VisionFilm visionFilm;
         ProbeMips probeMips;
         LightColor lightColor;
+        ProgramReads programReads;
+        ModelLightingLookup modelLookup;
     };
 
     const SourceGame& WorldAtWar();

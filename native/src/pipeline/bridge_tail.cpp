@@ -276,9 +276,12 @@ namespace w2b::pipeline
                     errors.push_back("weapons: no --techset-dump; weapon materials cannot be translated");
                 else
                 {
+                    const auto attenuations = world::ReadBlackOpsLightAttenuations(files::FromUtf8(files::Utf8(input.lighting.base) + ".primarylights.json"));
                     const WeaponVisualsRequest visualsRequest{roots, contentDir, weaponReq.stockMaterials, *techsetDump,
                                                               bo2Root ? std::optional(*bo2Root / "raw") : std::nullopt, weaponReq.nativeFallbacks,
-                                                              weaponReq.layeredVertexData};
+                                                              weaponReq.layeredVertexData,
+                                                              stock ? stock->game.programReads : source_game::ProgramReads{},
+                                                              attenuations ? attenuations->rows : std::vector<std::array<double, 4>>{}};
                     const auto visuals = StageWeaponVisuals(visualsRequest, recovery);
                     weaponRecovered.update(visuals.recovered);
                     for (const auto& w : visuals.warnings)
@@ -484,7 +487,9 @@ namespace w2b::pipeline
             if (fs::exists(gridFile))
             {
                 const auto modelsFile = projectRoot / "BSP/models.json";
-                world::GridRequest gridRequest{gridFile, projectRoot / "BSP/lightgrid.bin", std::nullopt, true};
+                // without the stock zones the source game is unknown: WaW, the converter's first source
+                world::GridRequest gridRequest{gridFile, projectRoot / "BSP/lightgrid.bin", std::nullopt, true,
+                                               stock ? stock->game.modelLookup : source_game::WorldAtWar().modelLookup};
                 if (fs::exists(modelsFile))
                     gridRequest.models = {modelsFile, lighting.clipSource, files::FromUtf8(base + ".primarylights.json")};
                 content["lighting"] = Timed("Bake static model lighting (grid traces)", [&] { return world::StageGrid(gridRequest); });

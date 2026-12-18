@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/source_game.h"
 #include "world/light_grid.h"
 #include "world/world_trace.h"
 
@@ -37,5 +38,5 @@ namespace w2b::world
     // Each placed model's palette entry and primary light visibility, as BlackOps.exe sub_71E200 sets them: a model with
     // groundLighting takes it whole; any other samples the grid at its lighting origin. Its primary light stays the compiled one.
     ModelGridSamples SampleModelLighting(const LightGrid& grid, util::Json& placements, const WorldTracer& tracer,
-                                        const util::Json& lights, bool compensated);
+                                        const source_game::ModelLightingLookup& lookup, const util::Json& lights, bool compensated);
 }

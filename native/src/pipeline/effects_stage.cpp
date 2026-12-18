@@ -39,6 +39,12 @@ namespace w2b::pipeline
         constexpr int T4_TRAIL = 4, EFFECT_IMAGE_STREAMING = 2;
         const std::map<int, std::string> IWI6_WAVELET_FORMATS{{6, "wavelet RGBA"}, {7, "wavelet RGB"}, {8, "wavelet luminance alpha"}, {9, "wavelet luminance"}, {10, "wavelet alpha"}};
 
+        // without the stock zones the source game is unknown: WaW, the converter's first source
+        source_game::ProgramReads SourceProgramReads(const extract::StockWaw* stock)
+        {
+            return stock ? stock->game.programReads : source_game::ProgramReads{};
+        }
+
         Json ReadJson(const fs::path& p)
         {
             return mod::Json(p);
@@ -367,7 +373,8 @@ namespace w2b::pipeline
                 variants.emplace_back(outName + FX_TRAIL_MATERIAL_SUFFIX, mat + "#trail", out, true);
             for (auto& [name, key, material, trail] : variants)
             {
-                const auto runtime = techsetDump ? shaders::BindMaterial(t4, material, all, projectOutput, *techsetDump, std::nullopt, true, trail)
+                const auto runtime = techsetDump ? shaders::BindMaterial(t4, material, all, projectOutput, *techsetDump,
+                                                                           {std::nullopt, true, trail, SourceProgramReads(request.stock)})
                                                  : Json{{"active", Json::array()}, {"unsupported", Json::array({"native technique dump absent"})}};
                 if (trail && !mod::Truthy(runtime, "face_on_falloff"))
                     continue; // no view falloff: trails share the ordinary material
@@ -411,7 +418,7 @@ namespace w2b::pipeline
             if (donorsJson.empty())
                 throw StepError("StageError", "no stock T6 material donors found under " + Str(stockMaterials));
             MaterialStageRequest materialRequest{{}, all, stockMaterials, projectRoot, techsetDump, "waw_world/", donorsJson, std::nullopt,
-                                                 true, request.layeredVertexData, {}, {}};
+                                                 true, request.layeredVertexData, {}, {}, SourceProgramReads(request.stock)};
             for (const auto& [name, staged] : worldMaterials.items())
             {
                 materialRequest.names.insert(name);

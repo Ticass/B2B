@@ -1,6 +1,7 @@
 #pragma once
 // t6bridge.stage_materials, per material (see materials_stage.cpp).
 
+#include "core/source_game.h"
 #include "core/text.h"
 #include "pipeline/material_record.h"
 
@@ -26,6 +27,8 @@ namespace w2b::pipeline
         bool lightShadows = true, layeredVertexData = false;
         std::map<std::string, std::filesystem::path> nativeFallbacks; // material -> BO2 equivalent
         std::map<std::string, std::string> rename;                    // source material -> staged name
+        source_game::ProgramReads programReads;
+        std::vector<std::array<double, 4>> blackOpsLightAttenuations; // world::BlackOpsLightAttenuations rows
     };
 
     // one material's outcome, in name order

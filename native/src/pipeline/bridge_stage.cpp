@@ -31,7 +31,9 @@
 #include "scripts_stage.h"
 #include "skybox_stage.h"
 #include "textures/iwd_recovery.h"
+#include "sun_flare_stage.h"
 #include "textures/stage.h"
+#include "world/primary_lights.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -278,6 +280,7 @@ namespace w2b::pipeline
             };
             StagedMaterials StageAllMaterials();
             void StageLightmaps(const Names& wawMaterials);
+            void StageSun(Names& used);
             std::vector<std::string> StageSkyAndImages(Names& used);
             void Tail(TailScripts scripts, std::vector<std::string> images, const Json& hudMaterials, const Names& zoneModels);
 
@@ -761,8 +764,12 @@ namespace w2b::pipeline
             options.falloffPlacement = bridge::LightFalloffPlacement(primaryLights, roots_);
             report_.content["light_falloff_placement"] = options.falloffPlacement ? Json(*options.falloffPlacement) : Json();
             options.lightShadows = !fs::exists(primaryLights) || shadowLights_;
+            if (const auto attenuations = world::ReadBlackOpsLightAttenuations(primaryLights))
+                options.blackOpsLightAttenuations = attenuations->rows;
             options.layeredVertexData = layeredVertexData_;
             options.nativeFallbacks = nativeFallbacks_;
+            // without the stock zones the source game is unknown: WaW, the converter's first source
+            options.programReads = stock ? stock->game.programReads : source_game::ProgramReads{};
             auto used = bridge::StageMaterials(report_, names, roots_, o_.stockMaterials, projectRoot_, o_.techsetDump, options);
             used = Union(used, effects_.techsets);
             Names hudImages;
@@ -804,6 +811,22 @@ namespace w2b::pipeline
             report_.content["lightmaps"] = Json{{"pages", std::move(pages)}, {"waw_encoded_materials", wawMaterials.size()}};
         }
 
+        // the map's sun sprite and flare (sun/<world>.sun), baked into the world the way T6 draws it
+        void BridgeStage::StageSun(Names& used)
+        {
+            const auto sun = StageSunFlare({projectRoot_, roots_, files::Utf8(o_.gfx.filename()), o_.stockMaterials, o_.techsetDump, o_.bo2,
+                                            stock_ ? &*stock_ : nullptr,
+                                            stock_ ? stock_->game.programReads : source_game::ProgramReads{}});
+            report_.materials.insert(report_.materials.end(), sun.materials.begin(), sun.materials.end());
+            for (const auto& image : sun.images)
+                report_.images.push_back(image);
+            used.insert(sun.techsets.begin(), sun.techsets.end());
+            for (const auto& warning : sun.warnings)
+                report_.Warn(warning);
+            for (const auto& error : sun.errors)
+                report_.Fail(error);
+        }
+
         // the sky (the map's own dome, else BO2's with the WaW sky cube), then every image
         std::vector<std::string> BridgeStage::StageSkyAndImages(Names& used)
         {
@@ -838,6 +861,8 @@ namespace w2b::pipeline
                     if (skyMaterials.contains(material.name))
                         used.insert(material.t6Techset);
             }
+            // before the images, so the flare's textures are converted with the rest
+            StageSun(used);
             const auto imageRoots = Concat({{projectRoot_ / SKY_SOURCE_DIR}, ImageFolders(roots_)});
             auto images = bridge::StageImages(report_, imageRoots, projectRoot_, imageIwds_, skyImage ? std::vector{*skyImage} : std::vector<std::string>{},
                                               *recovery_, recovered_);

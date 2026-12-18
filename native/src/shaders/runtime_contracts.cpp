@@ -46,8 +46,12 @@ namespace w2b::shaders::runtime
             {"lightSpotFactors", "lightSpotFactors: from lightFallOffA/B (staged aAbB)"},
             {"lightFalloffPlacement", "lightFalloffPlacement: light def lightmap lookup row"},
             {"spotShadowmapPixelAdjust", "spotShadowmapPixelAdjust: WaW tap pattern in T6 tile units (derived)"}};
-        const std::map<std::string, int> LIGHT_CODE_CONSTANTS{{"lightPosition", 0}, {"lightDiffuse", 1}, {"lightSpotDir", 2}, {"lightSpotFactors", 3},
-                                                              {"lightFallOffA", 5}, {"lightFallOffB", 6}, {"spotShadowmapPixelAdjust", 60}};
+        // T6 code constant indices (t6zm name table 0xd1e1a0, 20-byte entries)
+        const std::map<std::string, int> LIGHT_CODE_CONSTANTS{
+            {"lightPosition", 0}, {"lightDiffuse", 1}, {"lightSpotDir", 2}, {"lightSpotFactors", 3}, {"lightAttenuation", 4}, {"lightFallOffA", 5},
+            {"lightFallOffB", 6}, {"lightSpotMatrix0", 7}, {"lightSpotMatrix1", 8}, {"lightSpotMatrix2", 9}, {"lightSpotMatrix3", 10},
+            {"lightSpotAABB", 11}, {"lightConeControl1", 12}, {"lightConeControl2", 13}, {"lightSpotCookieSlideControl", 14},
+            {"spotShadowmapPixelAdjust", 60}};
         constexpr double WAW_SPOT_SHADOW_TAPS[4] = {0.25, 0.25, 0.5, -0.125};
         const std::map<std::string, int> CODE_TEXTURE_ARGS{{"attenuationSampler", 15}, {"floatZSampler", 18}, {"refractSampler", 9}};
         // How a translated program reads the source half of a lightmap page (textures/lightmap.cpp): its
@@ -323,7 +327,7 @@ namespace w2b::shaders::runtime
         }
 
         // A program that encodes its own gamma reads the light's colour and spot factors as T6's setter fills
-        // them (t6zm sub_782FA0 rows 1 and 3). T6 sets no specular row, so specular reads the light colour.
+        // them (t6zm sub_784740 rows 1 and 3). T6 sets no specular row, so specular reads the light colour.
         std::optional<Json> LinearLightConstant(const std::string& name, const std::map<std::string, Field>& nativeFields, T6Pass& nativePass)
         {
             static const std::map<std::string, std::string> rows{{"lightDiffuse", "lightDiffuse"}, {"lightSpecular", "lightDiffuse"}, {"lightSpotFactors", "lightSpotFactors"}};
@@ -331,6 +335,136 @@ namespace w2b::shaders::runtime
             if (it == rows.end())
                 return std::nullopt;
             return Json{{"buffer", 0}, {"index", LightRow(it->second, nativeFields, &nativePass)}};
+        }
+
+        std::optional<Json> AddedCodeConstant(T6Pass& pass, const fs::path& nativeRoot, long long type, const std::string& name, long long row);
+
+        // BO1 light constants T6's setter (t6zm sub_784740) leaves unwritten or fills with another layout
+        const std::set<std::string, std::less<>> BLACK_OPS_SPOT_CONSTANTS{
+            "lightFallOffB", "lightSpotMatrix0", "lightSpotMatrix1", "lightSpotMatrix2", "lightSpotMatrix3", "lightSpotAABB",
+            "lightConeControl1", "lightConeControl2", "lightSpotCookieSlideControl"};
+        const std::set<std::string, std::less<>> BLACK_OPS_LOCAL_CONSTANTS{"lightAttenuation", "lightFallOffA"};
+        // BlackOps.exe sub_740020 writes lightConeControl2.w from dword_BA5BA4, 3.0 in the image
+        constexpr double CONE_CONTROL_2_W = 3.0;
+
+        bool Declares(const Ordered<Register>& names, const std::set<std::string, std::less<>>& set)
+        {
+            return std::ranges::any_of(names.items, [&](const auto& item) { return set.contains(item.second.name); });
+        }
+
+        // The T6 rows one BO1 light constant is rebuilt from, with the uses its expression gathers
+        class BlackOpsLightRows
+        {
+        public:
+            explicit BlackOpsLightRows(const LightRowResolver& resolve) : resolve_(resolve) {}
+
+            std::string Row(const std::string& field)
+            {
+                auto row = resolve_(field);
+                uses_.push_back(std::move(row.use));
+                return row.expr;
+            }
+
+            Json Finish(std::string expr)
+            {
+                return Json{{"expr", std::move(expr)}, {"uses", std::move(uses_)}};
+            }
+
+        private:
+            const LightRowResolver& resolve_;
+            Json uses_ = Json::array();
+        };
+
+        // a T6 light code constant row of the pass: the native program's own row, else one the pass gains
+        LightRowResolver PassLightRows(std::map<std::string, Field>& nativeFields, T6Pass& pass, const fs::path& nativeRoot)
+        {
+            return [&nativeFields, &pass, &nativeRoot](const std::string& field) -> LightCodeRow
+            {
+                const auto it = nativeFields.find(field);
+                if (it != nativeFields.end() && it->second.slot == 0 && it->second.offset % 16 == 0)
+                {
+                    const int row = LightRow(field, nativeFields, &pass);
+                    return {"t6_cb0[" + std::to_string(row) + "]", Json::array({0, row})};
+                }
+                const auto added = AddedCodeConstant(pass, nativeRoot, PIXEL_CODE_ARG, field, 0);
+                if (!added)
+                    throw ShaderError("BO1 light constant needs T6 row " + field + ", which the pass cannot gain");
+                const auto buffer = added->at("buffer").get<long long>(), index = added->at("index").get<long long>();
+                return {"t6_cb" + std::to_string(buffer) + "[" + std::to_string(index) + "]", Json::array({buffer, index})};
+            };
+        }
+
+        // lightAttenuation: the row world::StagePrimaryLights indexed in dAttenuation (T6 lightSpotDir.w)
+        Json BlackOpsAttenuation(BlackOpsLightRows& rows, const std::vector<std::array<double, 4>>& attenuations)
+        {
+            if (attenuations.empty())
+                throw ShaderError("lightAttenuation needs the map's BO1 primary lights");
+            const auto dir = rows.Row("lightSpotDir");
+            return rows.Finish(std::string(BLACK_OPS_ATTENUATION_TABLE) + "[min((uint)round(" + dir + ".w), " + std::to_string(attenuations.size() - 1) + ")]");
+        }
+
+        // lightSpotMatrix2, which T6 leaves out: the projection (BlackOps.exe sub_66C300, t6zm sub_703620) puts
+        // far / (far - near) * column 3 there, less that times near in w, with near = max(falloff.x, 0.001) and far =
+        // falloff.y, read back from T6's falloff rows (falloff.x = -B.z / A.z, falloff.y = -B.w / A.w)
+        std::string SpotMatrixColumn2(BlackOpsLightRows& rows)
+        {
+            const auto a = rows.Row("lightFallOffA"), b = rows.Row("lightFallOffB"), column3 = rows.Row("lightSpotMatrix2");
+            const auto near = "max(-" + b + ".z / " + a + ".z, 0.001)";
+            const auto far = "(-" + b + ".w / " + a + ".w)";
+            const auto scale = "(" + far + " / (" + far + " - " + near + "))";
+            return "(" + scale + " * " + column3 + " - float4(0, 0, 0, " + scale + " * " + near + "))";
+        }
+
+        std::optional<Json> BlackOpsLightValue(const std::string& name, const bool spot, BlackOpsLightRows& rows,
+                                               const std::vector<std::array<double, 4>>& attenuations)
+        {
+            if (name == "lightAttenuation")
+                return BlackOpsAttenuation(rows, attenuations);
+            if (name == "lightFallOffA" && spot)
+            {
+                const auto a = rows.Row("lightFallOffA");
+                return rows.Finish(a + ".zyxw");
+            }
+            if (name == "lightFallOffA")
+            {
+                const auto a = rows.Row("lightFallOffA"), b = rows.Row("lightFallOffB");
+                return rows.Finish("float4(" + a + ".zw, " + b + ".zw)");
+            }
+            if (name == "lightFallOffB")
+                return rows.Finish(rows.Row("lightFallOffB") + ".zyxw");
+            if (name == "lightSpotMatrix0" || name == "lightSpotMatrix1")
+                return rows.Finish(rows.Row(name));
+            if (name == "lightSpotMatrix3")
+                return rows.Finish(rows.Row("lightSpotMatrix2"));
+            if (name == "lightSpotMatrix2")
+                return rows.Finish(SpotMatrixColumn2(rows));
+            // T6 keeps 1 / aAbB, BO1 aAbB itself
+            if (name == "lightSpotAABB")
+                return rows.Finish("(1.0 / " + rows.Row("lightSpotAABB") + ")");
+            if (name == "lightConeControl2")
+            {
+                const auto q = rows.Row("lightSpotAABB");
+                return rows.Finish("float4(1.0 / (" + q + ".z * " + q + ".x), 1.0 / (" + q + ".w * " + q + ".y), -2.0, " + F(CONE_CONTROL_2_W) + ")");
+            }
+            // both setters derive it from roundness alone: (r == 0 ? 1 : 2 / r, -1 / that, 1, r)
+            if (name == "lightConeControl1")
+            {
+                const auto r = rows.Row("lightConeControl1") + ".w";
+                return rows.Finish("(" + r + " == 0 ? float4(1, -1, 1, 0) : float4(2.0 / " + r + ", -0.5 * " + r + ", 1, " + r + "))");
+            }
+            // one cookie formula in both setters, split over other rows: T6 keeps BO1's slide control in
+            // lightSpotFactors.xy and lightSpotCookieSlideControl.xy, BO1's spot factors in their .z and .w
+            if (name == "lightSpotCookieSlideControl")
+            {
+                const auto factors = rows.Row("lightSpotFactors"), slide = rows.Row("lightSpotCookieSlideControl");
+                return rows.Finish("float4(" + factors + ".xy, " + slide + ".xy)");
+            }
+            if (name == "lightSpotFactors" && spot)
+            {
+                const auto factors = rows.Row("lightSpotFactors"), slide = rows.Row("lightSpotCookieSlideControl");
+                return rows.Finish("float4(" + factors + ".z, 0, " + slide + ".z, " + factors + ".w)");
+            }
+            return std::nullopt;
         }
 
         Json LightConstant(const std::string& name, const std::map<std::string, Field>& nativeFields, const std::optional<int>& hdrRow,
@@ -666,6 +800,20 @@ namespace w2b::shaders::runtime
         return layout;
     }
 
+    Json ModelLightingScale(const bool appliesOwnExposure, const int hdrRow)
+    {
+        if (appliesOwnExposure)
+            return Json{{"rgb_scale", "sqrt(8.0)"}, {"uses", Json::array()}};
+        return Json{{"rgb_scale", "sqrt(8.0 * " + HdrDisplay(hdrRow) + ")"}, {"uses", Json::array({Json::array({0, hdrRow})})}};
+    }
+
+    std::optional<Json> BlackOpsLightConstant(const std::string& name, const bool spot, const LightRowResolver& rows,
+                                              const std::vector<std::array<double, 4>>& attenuations)
+    {
+        BlackOpsLightRows gathered(rows);
+        return BlackOpsLightValue(name, spot, gathered, attenuations);
+    }
+
     std::optional<Json> AddedCodeConstant(T6Pass& pass, const StockCodeLayout& layout, const long long argType, const std::string& name, const long long row)
     {
         const auto constant = oat::FindT6CodeConstant(name);
@@ -830,6 +978,7 @@ namespace w2b::shaders::runtime
 
     Json PairedPixelContract(const std::string& sourceAssembly, const WawPass& sourcePass, T6Pass& nativePass, const fs::path& nativeRoot, const Json& linked,
                              const std::optional<std::string>& visibility, const materials::WawMaterial& sourceMaterial, const std::optional<std::array<double, 4>>& falloffPlacement,
+                             const std::vector<std::array<double, 4>>& blackOpsLightAttenuations, const source_game::ProgramReads programReads,
                              materials::T6Material* outputMaterial)
     {
         const auto ir = Ir(sourceAssembly);
@@ -879,6 +1028,10 @@ namespace w2b::shaders::runtime
             throw ShaderError("native hdr scale not addressable");
         const std::optional<int> hdrRow = sqrtHdr ? std::optional<int>(hdr->second.offset / 16) : std::nullopt;
         const bool linearColors = EncodesOwnGamma(sourceAssembly);
+        // only BO1 programs declare these: their light constants come from BlackOps.exe sub_740020's layout
+        const bool blackOpsSpot = Declares(names, BLACK_OPS_SPOT_CONSTANTS);
+        const bool blackOpsLight = blackOpsSpot || Declares(names, BLACK_OPS_LOCAL_CONSTANTS);
+        const auto blackOpsRows = PassLightRows(nativeFields, nativePass, nativeRoot);
         const auto sourceArgs = ConstantArgs(sourcePass);
         for (const auto& reg : ConstantRegisters(ir, sourceAssembly, contract))
         {
@@ -929,6 +1082,15 @@ namespace w2b::shaders::runtime
                 AddConversion(contract, "gameTime: T6 code constant 0x19");
                 continue;
             }
+            if (hasName && blackOpsLight)
+                if (auto constant = BlackOpsLightConstant(name, blackOpsSpot, blackOpsRows, blackOpsLightAttenuations))
+                {
+                    contract["constants"][reg] = std::move(*constant);
+                    AddConversion(contract, name + ": BO1 light constant (BlackOps.exe sub_740020) from T6's light rows");
+                    if (name == "lightAttenuation")
+                        contract["tables"][std::string(BLACK_OPS_ATTENUATION_TABLE)] = blackOpsLightAttenuations;
+                    continue;
+                }
             if (hasName && linearColors)
                 if (auto constant = LinearLightConstant(name, nativeFields, nativePass))
                 {
@@ -1088,9 +1250,18 @@ namespace w2b::shaders::runtime
                 {
                     if (!hasSampler(static_cast<int>(sampler), ", mode_comparison"))
                         throw ShaderError("native " + sname + " sampler mode not recognized");
-                    entry["point_load"] = true;
-                    entry["reverse_depth_compare"] = true;
-                    AddConversion(contract, sname + ": texel load at mip 0");
+                    if (programReads.shadowMap == source_game::ShadowMapRead::HardwareCompare)
+                    {
+                        // T6's comparison sampler and shadow lookup matrix compare in T6's own depth convention
+                        entry["depth_compare"] = true;
+                        AddConversion(contract, sname + ": hardware depth compare through the native comparison sampler");
+                    }
+                    else
+                    {
+                        entry["point_load"] = true;
+                        entry["reverse_depth_compare"] = true;
+                        AddConversion(contract, sname + ": texel load at mip 0");
+                    }
                 }
                 else if (sname == "floatZSampler")
                 {
@@ -1117,9 +1288,14 @@ namespace w2b::shaders::runtime
                 {
                     if (!Search("(?:mul|mad) r\\d+\\.\\w+, r\\d+\\.\\w+, l\\((?:[^)]*32\\.000000){3}[^)]*\\)", ps))
                         throw ShaderError("native model lighting scale not recognized");
-                    entry["rgb_scale"] = "sqrt(8.0 * " + HdrDisplay(*hdrRow) + ")";
-                    entry["uses"] = Json::array({Json::array({0, *hdrRow})});
-                    AddConversion(contract, "modelLighting: sqrt(8 * 4 hdr) * L");
+                    // a program that encodes its own gamma applies hdrControl0 before that sqrt
+                    entry.update(ModelLightingScale(linearColors, *hdrRow));
+                    AddConversion(contract, linearColors ? "modelLighting: sqrt(8) * L (program applies hdrControl0)" : "modelLighting: sqrt(8 * 4 hdr) * L");
+                    if (programReads.modelLightingInterior == source_game::ModelLightingInterior::SampleMean)
+                    {
+                        entry["block_interior_mean"] = true;
+                        AddConversion(contract, "modelLighting: block interior is the mean of its 56 samples");
+                    }
                     bool lights = false;
                     for (const auto& [_, n] : names.items)
                         lights |= n.name == "sunDiffuse" || n.name == "lightDiffuse";

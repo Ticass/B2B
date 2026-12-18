@@ -129,8 +129,8 @@ namespace w2b::pipeline
             std::map<std::string, std::string> rename;
             std::string imagePrefix;
             Json donorPaths;
-            std::optional<std::array<double, 4>> falloff;
-            bool lightShadows = true, layered = false;
+            shaders::BindOptions bind;
+            bool layered = false;
             std::set<std::string> native, nativeFallbacks;
             std::map<std::string, fs::path> fallbacks;
             std::optional<std::string> specularMap; // every material's, as r_specularMap
@@ -223,7 +223,7 @@ namespace w2b::pipeline
             if (prepared.approximation && !prepared.approximation->empty())
                 result.warnings.push_back("APPROXIMATED_MATERIAL " + name + ": no T6 rule for WaW technique '" + t4ts + "'; drawn with its own textures as '" +
                                           *prepared.approximation + "' (" + target + ")");
-            Json runtime = c.techsetRoot ? shaders::BindMaterial(t4, out, c.roots, output, *c.techsetRoot, c.falloff, c.lightShadows)
+            Json runtime = c.techsetRoot ? shaders::BindMaterial(t4, out, c.roots, output, *c.techsetRoot, c.bind)
                                          : Json{{"active", Json::array()}, {"unsupported", Json::array({"native technique dump absent"})}};
             bool sourceProgram = false;
             for (const auto& n : prepared.matchNotes)
@@ -364,8 +364,10 @@ namespace w2b::pipeline
         c.techsetRoot = request.techsetRoot;
         c.imagePrefix = request.imagePrefix;
         c.donorPaths = request.donors;
-        c.falloff = request.falloffPlacement;
-        c.lightShadows = request.lightShadows;
+        c.bind.falloffPlacement = request.falloffPlacement;
+        c.bind.lightShadows = request.lightShadows;
+        c.bind.programReads = request.programReads;
+        c.bind.blackOpsLightAttenuations = request.blackOpsLightAttenuations;
         c.layered = request.layeredVertexData;
         c.fallbacks = request.nativeFallbacks;
         c.rename = request.rename;

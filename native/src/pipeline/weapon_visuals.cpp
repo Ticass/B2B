@@ -98,7 +98,8 @@ namespace w2b::pipeline
             if (donors.empty())
                 throw StepError("StageError", "no stock T6 material donors found under " + Str(stockMaterials));
             MaterialStageRequest materialRequest{{}, roots, stockMaterials, project, techsetDump, "", donors, std::nullopt, true,
-                                                 request.layeredVertexData, request.nativeFallbacks, {}};
+                                                 request.layeredVertexData, request.nativeFallbacks, {}, request.programReads,
+                                                 request.blackOpsLightAttenuations};
             for (const auto& n : names)
             {
                 if (!effects.count(n))
